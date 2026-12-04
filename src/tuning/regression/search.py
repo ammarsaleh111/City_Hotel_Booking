@@ -85,12 +85,17 @@ def make_groups(X: pd.DataFrame) -> np.ndarray:
     ).to_numpy()
 
 
-def tune_regression(data: RegressionData, cv_folds: int, search_iterations: int,
-                    seed: int, jobs: int):
+def regression_cv_folds(data: RegressionData, cv_folds: int):
     groups = make_groups(data.X_train)
     if np.unique(groups).size < cv_folds:
         raise ValueError("Not enough unique booking profiles for the requested regression folds")
     folds = list(GroupKFold(n_splits=cv_folds).split(data.X_train, data.y_train, groups))
+    return folds
+
+
+def tune_regression(data: RegressionData, cv_folds: int, search_iterations: int,
+                    seed: int, jobs: int):
+    folds = regression_cv_folds(data, cv_folds)
     pipelines = {name: build_pipeline(model) for name, model in get_models(seed).items()}
     report = compare_pipelines(
         pipelines, get_search_spaces(), {"ridge"}, data.X_train, data.y_train,

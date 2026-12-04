@@ -1,0 +1,185 @@
+"""Run paired supervised PCA experiments and write training-only evidence."""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from matplotlib.figure import Figure
+from sklearn.base import clone
+from sklearn.decomposition import PCA
+from sklearn.model_selection import GridSearchCV
+from sklearn.pipeline import Pipeline
+
+from src.tuning.shared import SearchReport, summarize_cv, write_report
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTPUT_DIR = ROOT / "outputs" / "pca"
+SEED = 382
+PCA_THRESHOLDS = [0.80, 0.90, 0.95]
+
+
+def pca_arguments(description: str):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--cv-folds", type=int, default=3)
+    parser.add_argument("--jobs", type=int, default=1, help="Number of concurrent CV fits")
+    parser.add_argument("--sample-rows", type=int, help="Check the workflow on a training-only sample")
+    parser.add_argument("--output-dir", type=Path, help="Override the PCA report directory")
+    args = parser.parse_args()
+    if args.cv_folds < 2 or args.jobs < 1:
+        parser.error("--cv-folds must be at least 2 and --jobs must be positive")
+    if args.sample_rows is not None and args.sample_rows < 1:
+        parser.error("--sample-rows must be positive")
+    if args.output_dir is None:
+        args.output_dir = (
+            OUTPUT_DIR if args.sample_rows is None else OUTPUT_DIR / f"smoke_{args.sample_rows}"
+        )
+    return args
+
+
+def sample_training(X, y, folds, sample_rows, *, classification):
+    """Sample from the training partition and preserve each selected row's fold."""
+    if sample_rows is None:
+        return X, y, folds
+
+    positions = np.sort(
+        np.random.default_rng(SEED).choice(len(X), size=min(sample_rows, len(X)), replace=False)
+    )
+    restricted_folds = [
+        (np.flatnonzero(np.isin(positions, train)),
+         np.flatnonzero(np.isin(positions, validation)))
+        for train, validation in folds
+    ]
+    X_sample, y_sample = X.iloc[positions], y.iloc[positions]
+    for train, validation in restricted_folds:
+        if len(train) < 2 or len(validation) < 2:
+            raise ValueError("Each sampled fold needs at least two train and validation rows. Increase --sample-rows.")
+        if classification and (y_sample.iloc[train].nunique() != 2 or y_sample.iloc[validation].nunique() != 2):
+            raise ValueError("Each sampled classification fold needs both labels. Increase --sample-rows.")
+    return X_sample, y_sample, restricted_folds
+
+
+def save_variance_plot(output_dir, task, pipeline, X_train):
+    """Use the refitted PCA pipeline's encoding and plot the full training spectrum."""
+    selected = pipeline.named_steps["reduce"]
+    encoded = pipeline.named_steps["preprocessor"].transform(X_train)
+    spectrum = PCA(svd_solver="full").fit(encoded)
+    components = np.arange(1, len(spectrum.explained_variance_ratio_) + 1)
+    cumulative = spectrum.explained_variance_ratio_.cumsum()
+    selected_count = int(selected.n_components_)
+    actual_variance = float(selected.explained_variance_ratio_.sum())
+
+    fig = Figure(figsize=(8, 4.8), layout="constrained")
+    ax = fig.subplots()
+    ax.plot(components, cumulative, color="#19647e", linewidth=2)
+    ax.axhline(selected.n_components, color="#92401b", ls="--",
+               label=f"Selected threshold {selected.n_components:.0%}")
+    ax.axvline(selected_count, color="#64748b", ls=":", linewidth=1)
+    ax.scatter(selected_count, actual_variance, color="#92401b", zorder=3,
+               label=f"{selected_count} components, {actual_variance:.1%} retained")
+    ax.set(title=f"{task.capitalize()} PCA explained variance",
+           xlabel="Principal components retained", ylabel="Cumulative explained variance")
+    ax.set_ylim(0, 1.04)
+    ax.yaxis.set_major_formatter("{x:.0%}")
+    ax.grid(alpha=0.2)
+    ax.legend(loc="lower right")
+    fig.savefig(output_dir / "explained_variance.png", dpi=160)
+
+
+def run_pca_experiment(
+    *, task, model_name, pipeline, model_grid, data, folds, scoring, selection,
+    output_dir, jobs, sample_rows,
+):
+    """Apply identical folds and model grids to original and PCA representations."""
+    X_train, y_train, folds = sample_training(
+        data.X_train, data.y_train, folds, sample_rows, classification=task == "classification",
+    )
+    pipeline.set_params(preprocessor__sparse_threshold=0)
+    original = clone(pipeline)
+    pca = Pipeline([
+        ("preprocessor", clone(pipeline.named_steps["preprocessor"])),
+        ("reduce", PCA(svd_solver="full")),
+        ("model", clone(pipeline.named_steps["model"])),
+    ])
+    grids = {"original": model_grid, "pca": {**model_grid, "reduce__n_components": PCA_THRESHOLDS}}
+    rows, trials, fitted, plans = [], [], {}, {}
+
+    for representation, estimator in (("original", original), ("pca", pca)):
+        print(f"{task}: searching {representation} on {len(X_train):,} training rows", flush=True)
+        search = GridSearchCV(
+            estimator, grids[representation], scoring=scoring, refit=selection, cv=folds,
+            n_jobs=jobs, pre_dispatch="n_jobs", error_score="raise",
+        )
+        started = time.perf_counter()
+        search.fit(X_train, y_train)
+        elapsed = time.perf_counter() - started
+        results = search.cv_results_
+        best = search.best_estimator_
+        fitted[(model_name, representation)] = best
+        plans[representation] = {
+            "strategy": "grid", "search_space": grids[representation],
+            "evaluated_candidates": len(results["params"]),
+        }
+
+        for index, params in enumerate(results["params"]):
+            summary = summarize_cv({
+                metric: [results[f"split{fold}_test_{metric}"][index]
+                         for fold in range(len(folds))]
+                for metric in scoring
+            }, scoring)
+            trial = {
+                "task": task, "model": model_name, "representation": representation,
+                "candidate": index + 1, "selected_for_representation": index == search.best_index_,
+                **summary,
+                "mean_fold_fit_seconds": float(results["mean_fit_time"][index]),
+                "std_fold_fit_seconds": float(results["std_fit_time"][index]),
+                "mean_fold_score_seconds": float(results["mean_score_time"][index]),
+                "parameters": json.dumps(params, sort_keys=True),
+            }
+            trials.append(trial)
+            if index == search.best_index_:
+                feature_count = len(best.named_steps["preprocessor"].get_feature_names_out())
+                reduction = best.named_steps.get("reduce")
+                rows.append({
+                    **trial, "encoded_features": feature_count,
+                    "output_features": feature_count if reduction is None else int(reduction.n_components_),
+                    "variance_threshold": None if reduction is None else float(reduction.n_components),
+                    "variance_retained": None if reduction is None else float(reduction.explained_variance_ratio_.sum()),
+                    "search_seconds": elapsed, "training_refit_seconds": search.refit_time_,
+                })
+
+    comparison = pd.DataFrame(rows)
+    winner = comparison[f"cv_{selection}"].idxmin() if scoring[selection].startswith("neg_") else (
+        comparison[f"cv_{selection}"].idxmax()
+    )
+    comparison["selected_for_task"] = comparison.index == winner
+    task_dir = output_dir / task
+    report = SearchReport(comparison, pd.DataFrame(trials), fitted, plans)
+    write_report(task_dir, report, X_train, data.X_test, folds, {
+        "task": task, "model": model_name, "selection_metric": selection,
+        "selected_representation": comparison.loc[winner, "representation"],
+        "seed": SEED, "cv_folds": len(folds), "sample_rows_requested": sample_rows,
+        "test_evaluated": False, "encoded_matrix": "dense",
+    })
+    save_variance_plot(task_dir, task, fitted[(model_name, "pca")], X_train)
+    print(f"Reports saved to {task_dir}", flush=True)
+    return comparison
+
+
+def main():
+    from src.tuning.classification.pca import run as run_classification
+    from src.tuning.regression.pca import run as run_regression
+
+    args = pca_arguments("Compare original features and supervised PCA pipelines on City Hotel H2")
+    comparison = pd.concat([
+        run_regression(**vars(args)),
+        run_classification(**vars(args)),
+    ], ignore_index=True)
+    comparison.to_csv(args.output_dir / "comparison.csv", index=False)
+    print(comparison.to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()

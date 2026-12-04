@@ -85,8 +85,7 @@ def pipeline_for(model) -> Pipeline:
     ])
 
 
-def tune_classification(data: ClassificationData, cv_folds: int, search_iterations: int,
-                        seed: int, jobs: int):
+def classification_cv_folds(data: ClassificationData, cv_folds: int, seed: int):
     if np.unique(data.groups_train).size < cv_folds:
         raise ValueError("Not enough distinct booking profiles for the requested classification folds")
     cv = StratifiedGroupKFold(n_splits=cv_folds, shuffle=True, random_state=seed)
@@ -94,6 +93,12 @@ def tune_classification(data: ClassificationData, cv_folds: int, search_iteratio
     for train, validation in folds:
         if data.y_train.iloc[train].nunique() != 2 or data.y_train.iloc[validation].nunique() != 2:
             raise ValueError("Each classification CV fold needs both classes. Change the fold count.")
+    return folds
+
+
+def tune_classification(data: ClassificationData, cv_folds: int, search_iterations: int,
+                        seed: int, jobs: int):
+    folds = classification_cv_folds(data, cv_folds, seed)
     pipelines = {name: pipeline_for(model) for name, model in models(seed).items()}
     report = compare_pipelines(
         pipelines, search_spaces(), {"logistic_regression"}, data.X_train, data.y_train,

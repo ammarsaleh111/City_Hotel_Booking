@@ -43,3 +43,26 @@ CV-only reports are written under `outputs/regression/tuning/` and `outputs/clas
 - Final classification includes confusion counts for every run and a separate `confusion_matrix.csv` for the selected classifier. Average precision is the reported PR summary.
 
 The current classification feature set includes `DepositType`. Verify that the stored value is available at the original booking point before treating final scores as representative of production. Regression retains positive ADR outliers, so compare MAE with RMSE before interpreting gains.
+
+## Supervised PCA experiments
+
+Run both tasks from the project root to create the four-row comparison.
+
+```powershell
+python -m src.tuning.pca_experiment
+```
+
+For a quick check or to run one task independently, use these commands.
+
+```powershell
+python -m src.tuning.pca_experiment --sample-rows 1500
+python -m src.tuning.regression.pca
+python -m src.tuning.classification.pca
+```
+
+The experiment reuses seed 382, the task's original train/holdout split, and the original grouped CV splitter. Both representations use the same dense encoding and model grid. The PCA representation additionally searches 80%, 90%, and 95% explained variance using the full SVD solver. The training-only sample retains the original fold assignments of its sampled rows. Use `--cv-folds` to change the fold count, `--jobs` to set concurrency, or `--output-dir` to save reports elsewhere.
+
+- Ridge selects the lowest grouped CV MAE and also reports RMSE and R². Its grid searches `alpha`.
+- Logistic Regression selects the highest stratified grouped CV F1 for cancellations and also reports precision, recall, ROC-AUC, and average precision. Its grid searches `C` and `class_weight`.
+- The combined run writes `outputs/pca/comparison.csv`. Each task subdirectory includes its two-row comparison, the complete grid results with per-fold scores and fit times, split assignments, metadata, and the cumulative explained-variance plot. Sampled runs use `outputs/pca/smoke_<rows>/` by default.
+- Component counts and variance retained describe the selected PCA pipeline refitted on the experiment's training partition. The plot shows the full variance curve for that training encoding and marks the threshold and actual retained component count. Holdout rows only appear as split assignments.
