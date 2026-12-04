@@ -7,7 +7,7 @@ def main() -> None:
     subparsers.add_parser("preprocess", help="Prepare the shared cleaned dataset")
     args = parser.parse_args()
     if args.command == "preprocess":
-        from src.data.prepare_data import main as prepare_data
+        from data.prepare_data import main as prepare_data
 
         prepare_data()
 

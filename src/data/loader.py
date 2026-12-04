@@ -1,6 +1,6 @@
 from pathlib import Path
 import pandas as pd
-from src.data.schema import SOURCE_COLUMNS
+from data.schema import SOURCE_COLUMNS
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

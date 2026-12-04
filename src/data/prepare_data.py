@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.data.loader import load_data
-from src.data.schema import (
+from data.loader import load_data
+from data.schema import (
     CATEGORICAL_COLUMNS,
     DATE_COLUMNS,
     NUMERIC_COLUMNS,

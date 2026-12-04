@@ -12,7 +12,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
-from src.data.prepare_data import clean_dataframe
+from data.prepare_data import clean_dataframe
 
 SEED = 382
 LOG_NUMERIC = ["LeadTime", "PreviousCancellations"]

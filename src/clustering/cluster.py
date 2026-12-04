@@ -28,7 +28,7 @@ from sklearn.metrics import davies_bouldin_score, silhouette_score
 from sklearn.mixture import GaussianMixture
 from sklearn.pipeline import Pipeline
 
-from src.data.loader import load_data
+from data.loader import load_data
 from src.clustering.preprocessing import (
     SEED, FEATURES, build_clustering_preprocessor, make_clustering_table,
 )
