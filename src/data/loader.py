@@ -1,6 +1,6 @@
 from pathlib import Path
 import pandas as pd
-from data.schema import SOURCE_COLUMNS
+from src.data.schema import SOURCE_COLUMNS
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -22,8 +22,12 @@ def load_data() -> pd.DataFrame:
         skipinitialspace=True,
     )
 
+    if df.shape[1] != len(SOURCE_COLUMNS):
+        raise ValueError(f"Expected {len(SOURCE_COLUMNS)} H2 columns, got {df.shape[1]}")
+    if df.iloc[0].str.strip().tolist() == SOURCE_COLUMNS:
+        df = df.iloc[1:]
     df.columns = SOURCE_COLUMNS
-    return df
+    return df.reset_index(drop=True)
 
 
 if __name__ == "__main__":

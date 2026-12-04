@@ -1,70 +1,45 @@
 # CSE382 — Hotel Booking Demand (City Hotel H2)
 
-## Project objective
+This project uses the City Hotel H2 dataset for ADR regression, booking cancellation classification, and exploratory clustering.
 
-Study the City Hotel H2 booking dataset as a university machine learning
-project.
+## Setup
 
-Implementation will be completed step by step for learning purposes.
-
-## Current stage: restructuring and preprocessing
-
-The project currently contains shared data handling and regression
-preprocessing only. No ML models are implemented or trained.
-Classification and clustering folders are reserved for future work.
-
-The source layout is:
-
-```text
-src/
-  data/
-    loader.py
-    prepare_data.py
-    schema.py
-  regression/
-    preprocessing.py
-  classification/
-  clustering/
-```
-
-Prepare the cleaned dataset with:
+From the project root, install the dependencies and optionally regenerate the cleaned H2 data.
 
 ```powershell
-python -m src.data.prepare_data
+python -m pip install -r requirements.txt
+python main.py preprocess
 ```
 
-### Preprocessing steps
+The models load `data/raw/H2.csv` through the shared loader. It validates the column count and recognizes the documented header. Shared cleaning normalizes text and missing tokens, converts numeric values and the reservation status date, and preserves duplicate bookings. The supervised splitters keep identical predictor profiles together. Regression excludes invalid ADR and zero-night records. The model pipelines impute, scale, and encode their task-specific predictors within each CV training fold.
 
-1. **Load and validate the schema.** `H2.csv` is headerless, so the loader
-   assigns the documented column names and fails if the shape is unexpected.
-2. **Normalize text and missing values.** Whitespace is stripped and common
-   tokens such as `NULL` and `N/A` become missing values. Country aliases and
-   known placeholder values are normalized consistently.
-3. **Convert data types.** Numeric columns become numeric, and the reservation
-   date is parsed as a date. Missing feature values are retained for imputation.
-4. **Preserve rows.** Duplicate rows and ADR values are not removed or filtered
-   in this stage; those decisions remain for review.
+## Run hyperparameter optimization
 
-### Regression preprocessing
+```powershell
+python -m src.tuning.regression.search --cv-folds 3 --search-iterations 12
+python -m src.tuning.classification.search --cv-folds 3 --search-iterations 12
+```
 
-The regression adapter in
-[`src/regression/preprocessing.py`](src/regression/preprocessing.py):
+The original `python -m src.regression.regression` and `python -m src.classification.classification` commands call the same workflows. CV-only is the default. Use `--search-iterations 1 --cv-folds 2` to check the workflow before running a bigger search. The iteration limit applies to each Random Forest and XGBoost search. Both linear models always run their full grids. `--jobs 2` allows two concurrent CV fits when memory allows. The default seed is 382.
 
-1. Uses the shared cleaned dataframe.
-2. Splits before fitting transformations.
-3. Fits numeric and categorical transformations on training data only.
-4. Imputes, scales, and encodes features. Numeric features use median imputation and
-   standardization. Categorical features use an `Unknown` category for missing
-   values and one-hot encoding with `handle_unknown="ignore"` so new categories
-   in future data are safe.
+| Task | Models | Selection metric |
+| --- | --- | --- |
+| ADR regression | Ridge, Random Forest, XGBoost | Lowest grouped CV MAE. Also reports RMSE and R². |
+| Cancellation classification | Logistic Regression, Random Forest, XGBoost | Highest stratified grouped CV F1 for cancellations. Also reports accuracy, precision, recall, ROC-AUC, and average precision. |
 
-Median imputation was chosen over mean imputation because booking counts and
-lead times can be skewed. One-hot encoding was chosen over ordinal encoding
-because hotel categories have no natural numeric order. Standardization is
-kept in the shared pipeline because it is harmless for future linear models
-and keeps feature preparation consistent; tree models can later omit it if
-their experiment requires that comparison. Rare categories are grouped by
-the configured `rare_category_threshold` instead of manually maintaining a
-category list.
+1. Score each existing fixed baseline using the task’s shared training folds. This gives a reference with the same inputs and evaluation metric as the search.
+2. Grid-search Ridge’s regularization strength and Logistic Regression’s inverse regularization strength and class weighting. Randomly sample forest settings such as tree count, depth, minimum leaf size, and feature sampling. Randomly sample XGBoost settings such as tree count, depth, learning rate, sampling fractions, minimum child weight, and L2 regularization.
+3. Keep the best CV candidate for each family. Compare each tuned model against its own baseline and compare all six runs within each task. Prefer a baseline on an exact tie. Positive `cv_improvement` means lower MAE for regression or higher F1 for classification.
+4. After choosing the protocol, rerun with the same seed, folds, and budget plus `--evaluate-test`. The CV ranking is fixed before test scoring. Each configuration is fitted on the complete training portion for final comparison. The selected fitted pipeline is saved under `artifacts/`.
 
-No regression model is fitted. Classification and clustering are not implemented.
+### Read the results
+
+CV-only reports are written under `outputs/regression/tuning/` and `outputs/classification/tuning/`. Final evaluation reports are written in the corresponding task directories.
+
+- `comparison.csv` records baseline and tuned metrics, parameter values, fold variability, and runtime. Final reports include holdout metrics and final training time.
+- `search_trials.csv` records every searched configuration, per-fold and aggregate metrics, runtime, and the candidate selected for each model.
+- `split_assignments.csv` gives the train or holdout assignment and validation fold for each prepared task row. Row numbers are zero-based and refer to the task’s data after its deterministic row filters.
+- `metadata.json` records the search spaces, number of candidates evaluated, seed, feature columns, selection rule, package versions, and holdout status. The task modules and CLI arguments define these experiments.
+- Final classification includes confusion counts for every run and a separate `confusion_matrix.csv` for the selected classifier. Average precision is the reported PR summary.
+
+The current classification feature set includes `DepositType`. Verify that the stored value is available at the original booking point before treating final scores as representative of production. Regression retains positive ADR outliers, so compare MAE with RMSE before interpreting gains.
