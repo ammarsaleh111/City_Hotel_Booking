@@ -146,13 +146,7 @@ def write_report(
     ], ignore_index=True)
     report.comparison.to_csv(output_dir / "comparison.csv", index=False)
     report.trials.to_csv(output_dir / "search_trials.csv", index=False)
-    assignments.sort_values("prepared_row").to_csv(output_dir / "split_assignments.csv", index=False)
-    (output_dir / "metadata.json").write_text(json.dumps({
-        **metadata, "train_rows": len(X_train), "holdout_rows": len(X_test),
-        "features": list(X_train.columns),
-        "searches": report.search_plans,
-        "versions": {name: version(name) for name in ("pandas", "numpy", "scikit-learn", "xgboost")},
-    }, indent=2), encoding="utf-8")
+   
 
 
 def add_tuning_arguments(parser, seed: int) -> None:

@@ -10,7 +10,6 @@ from sklearn.impute import SimpleImputer
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-
 from src.data.prepare_data import clean_dataframe
 
 SEED = 382
@@ -22,11 +21,13 @@ NUMERIC_FEATURES = [
     "PreviousCancellations", "PreviousBookingsNotCanceled",
     "TotalStayNights", "TotalGuests",
 ]
+
 CATEGORICAL_FEATURES = [
     "ArrivalDateMonth", "Meal", "Country", "MarketSegment",
     "DistributionChannel", "ReservedRoomType", "DepositType",
     "CustomerType", "Agent",
 ]
+
 FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 
@@ -48,13 +49,15 @@ def make_classification_table(raw_df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("IsCanceled must contain only nonmissing 0 and 1 labels")
     df[TARGET] = y.astype(int)
 
+    #total nights
     df["TotalStayNights"] = (
         df["StaysInWeekendNights"] + df["StaysInWeekNights"]
     )
-    # Preserve missing guest counts for later TRAIN-only imputation.
+    #total guests
     df["TotalGuests"] = (
         df["Adults"] + df["Children"] + df["Babies"]
     )
+
     for col in NUMERIC_FEATURES:
         df[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
         df[col] = df[col].replace([np.inf, -np.inf], np.nan)
@@ -71,6 +74,7 @@ def build_classification_preprocessor() -> ColumnTransformer:
     ])
     categorical = Pipeline([
         ("imputer", SimpleImputer(strategy="constant", fill_value="Unknown")),
+        #dont understand it percisly 
         ("encoder", OneHotEncoder(handle_unknown="ignore", min_frequency=0.005)),
     ])
     return ColumnTransformer([

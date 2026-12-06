@@ -54,7 +54,7 @@ def make_regression_table(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str,
     df = df.loc[~zero_nights].copy()
 
     df["TotalStayNights"] = df["StaysInWeekendNights"] + df["StaysInWeekNights"]
-    df["TotalGuests"] = df["Adults"] + df["Children"].fillna(0) + df["Babies"]
+    df["TotalGuests"] = df["Adults"] + df["Children"] + df["Babies"]
 
     # Keep numeric missing values as np.nan for SimpleImputer during model fitting.
     for col in NUMERIC_FEATURES:

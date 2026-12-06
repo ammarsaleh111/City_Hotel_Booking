@@ -14,6 +14,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
 from xgboost import XGBClassifier
+from catboost import CatBoostClassifier
 
 from src.classification.preprocessing import ClassificationData, build_classification_preprocessor
 from src.data.loader import load_data
@@ -36,12 +37,76 @@ SCORING = {
     "pr_auc": "average_precision",
 }
 
+# this is what i have tried 
+
+# def models(seed: int) -> dict:
+#     return {
+#         "logistic_regression": LogisticRegression(max_iter=1500, random_state=seed),
+#         "random_forest": RandomForestClassifier(
+#             n_estimators=150, min_samples_leaf=2, random_state=seed, n_jobs=1
+#         ),
+#         "xgboost": XGBClassifier(
+#             n_estimators=300, max_depth=5, learning_rate=0.05,
+#             subsample=0.9, colsample_bytree=0.9,
+#             objective="binary:logistic", eval_metric="logloss",
+#             tree_method="hist", random_state=seed, n_jobs=1,
+#         ),
+#         "catboost": CatBoostClassifier(
+#             iterations=300,
+#             depth=6,
+#             learning_rate=0.05,
+#             l2_leaf_reg=3,
+#             random_strength=1.0,
+#             loss_function="Logloss",
+#             verbose=False,
+#             random_seed=seed,
+#             thread_count=1,
+#             allow_writing_files=False,
+#         ),
+#     }
+
+
+# def search_spaces() -> dict:
+#     return {
+#         "logistic_regression": {
+#             "model__C": [0.01, 0.1, 1.0, 10.0, 100.0],
+#             "model__class_weight": [None, "balanced"],
+#         },
+#         "random_forest": {
+#             "model__n_estimators": [150, 250, 400],
+#             "model__max_depth": [None, 12, 20, 30],
+#             "model__min_samples_leaf": [1, 2, 4],
+#             "model__max_features": ["sqrt", 0.7],
+#             "model__class_weight": [None, "balanced"],
+#         },
+#         "xgboost": {
+#             "model__n_estimators": [200, 350, 500],
+#             "model__max_depth": [3, 5, 7],
+#             "model__learning_rate": [0.03, 0.05, 0.1],
+#             "model__subsample": [0.8, 1.0],
+#             "model__colsample_bytree": [0.8, 1.0],
+#             "model__min_child_weight": [1, 5],
+#             "model__reg_lambda": [1, 5, 10],
+#         },
+#         "catboost": {
+#             "model__iterations": [200, 300, 500, 700],
+#             "model__depth": [4, 5, 6, 7, 8],
+#             "model__learning_rate": [0.03, 0.05, 0.1],
+#             "model__l2_leaf_reg": [3, 5, 7, 9],
+#             "model__random_strength": [0.0, 0.5, 1.0],
+#         },
+#     }
+
+# what is the best combination 
+
+
 
 def models(seed: int) -> dict:
     return {
-        "logistic_regression": LogisticRegression(max_iter=1500, random_state=seed),
         "random_forest": RandomForestClassifier(
-            n_estimators=150, min_samples_leaf=2, random_state=seed, n_jobs=1
+            n_estimators=250, max_depth=30, min_samples_leaf=2,
+            max_features=0.7, class_weight="balanced",
+            random_state=seed, n_jobs=1,
         ),
         "xgboost": XGBClassifier(
             n_estimators=300, max_depth=5, learning_rate=0.05,
@@ -49,36 +114,22 @@ def models(seed: int) -> dict:
             objective="binary:logistic", eval_metric="logloss",
             tree_method="hist", random_state=seed, n_jobs=1,
         ),
-    }
-
-
-def search_spaces() -> dict:
-    return {
-        "logistic_regression": {
-            "model__C": [0.01, 0.1, 1.0, 10.0, 100.0],
-            "model__class_weight": [None, "balanced"],
-        },
-        "random_forest": {
-            "model__n_estimators": [150, 250, 400],
-            "model__max_depth": [None, 12, 20, 30],
-            "model__min_samples_leaf": [1, 2, 4],
-            "model__max_features": ["sqrt", 0.7],
-            "model__class_weight": [None, "balanced"],
-        },
-        "xgboost": {
-            "model__n_estimators": [200, 350, 500],
-            "model__max_depth": [3, 5, 7],
-            "model__learning_rate": [0.03, 0.05, 0.1],
-            "model__subsample": [0.8, 1.0],
-            "model__colsample_bytree": [0.8, 1.0],
-            "model__min_child_weight": [1, 5],
-            "model__reg_lambda": [1, 5, 10],
-        },
+        "catboost": CatBoostClassifier(
+            iterations=500,
+            depth=6,
+            learning_rate=0.1,
+            l2_leaf_reg=9,
+            random_strength=1.0,
+            loss_function="Logloss",
+            verbose=False,
+            random_seed=seed,
+            thread_count=1,
+            allow_writing_files=False,
+        ),
     }
 
 
 def pipeline_for(model) -> Pipeline:
-    # The preprocessing is re-fitted INSIDE each CV training fold.
     return Pipeline([
         ("preprocessor", build_classification_preprocessor()),
         ("model", model),
@@ -99,7 +150,12 @@ def classification_cv_folds(data: ClassificationData, cv_folds: int, seed: int):
 def tune_classification(data: ClassificationData, cv_folds: int, search_iterations: int,
                         seed: int, jobs: int):
     folds = classification_cv_folds(data, cv_folds, seed)
-    pipelines = {name: pipeline_for(model) for name, model in models(seed).items()}
+
+    pipelines = {}
+
+    for name, model in models(seed).items():
+        pipelines[name] = pipeline_for(model)  
+
     report = compare_pipelines(
         pipelines, search_spaces(), {"logistic_regression"}, data.X_train, data.y_train,
         folds, SCORING, "f1", search_iterations=search_iterations, seed=seed, jobs=jobs,
