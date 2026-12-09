@@ -2,14 +2,13 @@
 
 Run from project root:
     python -m src.tuning.classification.lda
-    python -m src.tuning.classification.lda --pca-dir outputs/classification/pca/tuning --evaluate-test
+    python -m src.tuning.classification.lda --pca-dir outputs/pca/classification
 """
 from __future__ import annotations
 
 import argparse
 import json
 import time
-from importlib.metadata import version
 from pathlib import Path
 
 import joblib
@@ -17,109 +16,45 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
+from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.classification.preprocessing import (
-    CATEGORICAL_FEATURES,
-    NUMERIC_FEATURES,
     SEED,
     ClassificationData,
     prepare_classification_data,
 )
 from src.data.loader import load_data
-from src.tuning.classification.search import SCORING, holdout_metrics
-from src.tuning.shared import summarize_cv
+from src.tuning.classification.search import classification_cv_folds as build_cv_folds, holdout_metrics
+from src.tuning.pca_experiment import (
+    LOGISTIC_GRID as LR_GRID,
+    OUTPUT_DIR as PCA_OUTPUT_DIR,
+    PCA_THRESHOLDS,
+    build_original_classifier,
+    build_pca_pipeline,
+    classification_pca_scoring,
+    run_classification_pca,
+)
+from src.tuning.shared import SearchReport, build_split_assignments, summarize_cv, write_report
 
 ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = ROOT / "outputs" / "classification" / "lda"
-PCA_DEFAULT_DIR = ROOT / "outputs" / "classification" / "pca" / "tuning"
+PCA_DEFAULT_DIR = PCA_OUTPUT_DIR / "classification"
 ARTIFACT = ROOT / "artifacts" / "classification_lda_best_pipeline.joblib"
 
-LR_GRID = {
-    "model__C": [0.01, 0.1, 1.0, 10.0, 100.0],
-    "model__class_weight": [None, "balanced"],
-}
-
-
 def build_dense_classification_preprocessor() -> ColumnTransformer:
-    """Dense CV-safe preprocessor matching the Original and PCA experiments."""
-    numeric = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-    ])
-    categorical = Pipeline([
-        ("imputer", SimpleImputer(strategy="constant", fill_value="Unknown")),
-        ("encoder", OneHotEncoder(
-            handle_unknown="ignore", min_frequency=0.005, sparse_output=False
-        )),
-    ])
-    return ColumnTransformer(
-        [
-            ("numeric", numeric, NUMERIC_FEATURES),
-            ("categorical", categorical, CATEGORICAL_FEATURES),
-        ],
-        remainder="drop",
-        sparse_threshold=0,
-    )
+    """Reuse the exact encoding used by the Original and PCA experiments."""
+    return build_original_classifier().named_steps["preprocessor"]
 
 
 def build_lda_pipeline(seed: int = SEED) -> Pipeline:
-    """Preprocessing -> 1-component SVD LDA -> LogisticRegression.
-
-    Inside GridSearchCV, Pipeline passes each training fold's y to LDA.fit_transform
-    and never touches validation fold labels.
-    """
+    """Learn the one-dimensional LDA projection inside each training fold."""
+    original = build_original_classifier(seed)
     return Pipeline([
-        ("preprocessor", build_dense_classification_preprocessor()),
+        ("preprocessor", original.named_steps["preprocessor"]),
         ("lda", LinearDiscriminantAnalysis(n_components=1, solver="svd")),
-        ("model", LogisticRegression(max_iter=1500, random_state=seed)),
+        ("model", original.named_steps["model"]),
     ])
-
-
-def build_cv_folds(
-    data: ClassificationData, cv_folds: int, seed: int
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Reproduce the exact stratified grouped CV folds used in search.py and PCA."""
-    if np.unique(data.groups_train).size < cv_folds:
-        raise ValueError("Not enough distinct booking profiles for the requested folds")
-    cv = StratifiedGroupKFold(n_splits=cv_folds, shuffle=True, random_state=seed)
-    folds = list(cv.split(data.X_train, data.y_train, data.groups_train))
-    for train_idx, val_idx in folds:
-        if (
-            data.y_train.iloc[train_idx].nunique() != 2
-            or data.y_train.iloc[val_idx].nunique() != 2
-        ):
-            raise ValueError("Each CV fold must contain both classes.")
-    return folds
-
-
-def build_split_assignments(
-    X_train: pd.DataFrame, X_test: pd.DataFrame, folds: list[tuple[np.ndarray, np.ndarray]]
-) -> pd.DataFrame:
-    """Match shared.py's split_assignments.csv layout exactly."""
-    cv_fold = np.zeros(len(X_train), dtype=int)
-    for fold_num, (_, val_idx) in enumerate(folds, start=1):
-        cv_fold[val_idx] = fold_num
-    assignments = pd.concat(
-        [
-            pd.DataFrame({
-                "prepared_row": X_train.index,
-                "split": "train",
-                "validation_fold": pd.Series(cv_fold, dtype="Int64"),
-            }),
-            pd.DataFrame({
-                "prepared_row": X_test.index,
-                "split": "holdout",
-                "validation_fold": pd.Series([pd.NA] * len(X_test), dtype="Int64"),
-            }),
-        ],
-        ignore_index=True,
-    )
-    return assignments.sort_values("prepared_row").reset_index(drop=True)
 
 
 def verify_fold_assignments(
@@ -131,15 +66,13 @@ def verify_fold_assignments(
         raise FileNotFoundError(
             f"Cannot verify PCA folds: missing {pca_splits_path}"
         )
-    saved = pd.read_csv(pca_splits_path)
+    saved = pd.read_csv(pca_splits_path, dtype={"validation_fold": "Int64"})
     expected_cols = ["prepared_row", "split", "validation_fold"]
     if list(saved.columns) != expected_cols:
         raise ValueError(
             f"Unexpected columns in {pca_splits_path}: {list(saved.columns)}"
         )
     saved = saved.sort_values("prepared_row").reset_index(drop=True)
-    saved["validation_fold"] = saved["validation_fold"].astype("Int64")
-    saved["prepared_row"] = saved["prepared_row"].astype(current_assignments["prepared_row"].dtype)
 
     if not saved.equals(current_assignments):
         raise ValueError(
@@ -162,7 +95,7 @@ def load_verified_pca_rows(
     if "variant" not in df.columns:
         for alt in ("representation", "model", "name"):
             if alt in df.columns:
-                df = df.rename(columns={alt: "variant"})
+                df["variant"] = df[alt]
                 break
     if "variant" not in df.columns:
         raise ValueError(f"No variant/model column found in {comparison_path}")
@@ -183,6 +116,13 @@ def load_verified_pca_rows(
             f"Expected exactly one Original and one PCA row in {comparison_path}; "
             f"found {rows['variant'].tolist()}"
         )
+    if "output_features" not in rows:
+        rows["output_features"] = rows["representation_dim"]
+    if "representation_dim" not in rows:
+        rows["representation_dim"] = rows["output_features"]
+    rows["representation"] = rows["variant"].str.lower()
+    if not np.isfinite(rows["cv_f1"]).all():
+        raise ValueError(f"Original and PCA rows must have finite CV F1 scores in {comparison_path}")
     return rows.reset_index(drop=True)
 
 
@@ -195,10 +135,11 @@ def run_lda_search(
 ) -> tuple[dict, pd.DataFrame, Pipeline]:
     """Grid-search LogisticRegression on top of fold-fitted 1D LDA."""
     base_pipeline = build_lda_pipeline(seed)
+    scoring = classification_pca_scoring()
     search = GridSearchCV(
         base_pipeline,
         LR_GRID,
-        scoring=SCORING,
+        scoring=scoring,
         cv=folds,
         refit=False,
         n_jobs=jobs,
@@ -224,31 +165,29 @@ def run_lda_search(
                     results[f"split{fold}_test_{metric}"][idx]
                     for fold in range(len(folds))
                 ]
-                for metric in SCORING
+                for metric in scoring
             },
-            SCORING,
+            scoring,
         )
         trial = {
+            "task": "classification",
+            "model": "logistic_regression",
+            "representation": "lda",
             "variant": "LDA",
             "candidate": idx + 1,
             "strategy": "grid",
-            "selected_for_model": idx == best_idx,
+            "selected_for_representation": idx == best_idx,
             "representation_dim": 1,
+            "output_features": 1,
             **summary,
             "mean_fold_fit_seconds": float(results["mean_fit_time"][idx]),
+            "std_fold_fit_seconds": float(results["std_fit_time"][idx]),
             "mean_fold_score_seconds": float(results["mean_score_time"][idx]),
             "parameters": json.dumps(params, sort_keys=True),
         }
         trials.append(trial)
         if idx == best_idx:
-            best_row = {
-                "variant": "LDA",
-                "representation_dim": 1,
-                **summary,
-                "mean_fold_fit_seconds": trial["mean_fold_fit_seconds"],
-                "cv_wall_seconds": float(wall_seconds),
-                "parameters": trial["parameters"],
-            }
+            best_row = {**trial, "search_seconds": wall_seconds}
 
     best_pipeline = build_lda_pipeline(seed).set_params(**results["params"][best_idx])
     return best_row, pd.DataFrame(trials), best_pipeline
@@ -261,19 +200,13 @@ def build_variant_pipeline(
     params = json.loads(params_json)
     if variant == "LDA":
         return build_lda_pipeline(seed).set_params(**params)
+    original = build_original_classifier(seed)
     if variant == "Original":
-        return Pipeline([
-            ("preprocessor", build_dense_classification_preprocessor()),
-            ("model", LogisticRegression(max_iter=1500, random_state=seed)),
-        ]).set_params(**params)
+        return original.set_params(**params)
     if variant == "PCA":
-        from sklearn.decomposition import PCA
-        n_comp = params.pop("pca__n_components", pca_components)
-        return Pipeline([
-            ("preprocessor", build_dense_classification_preprocessor()),
-            ("pca", PCA(n_components=n_comp, random_state=seed)),
-            ("model", LogisticRegression(max_iter=1500, random_state=seed)),
-        ]).set_params(**params)
+        if "reduce__n_components" not in params:
+            params["reduce__n_components"] = params.pop("pca__n_components", pca_components)
+        return build_pca_pipeline(original).set_params(**params)
     raise ValueError(f"Unknown variant: {variant}")
 
 
@@ -282,7 +215,7 @@ def run(
     cv_folds: int = 3,
     seed: int = SEED,
     jobs: int = 1,
-    pca_dir: Path = PCA_DEFAULT_DIR,
+    pca_dir: Path | None = None,
     evaluate_test: bool = False,
     output_dir: Path = RESULTS_DIR,
     artifact_path: Path = ARTIFACT,
@@ -296,16 +229,48 @@ def run(
     folds = build_cv_folds(data, cv_folds, seed)
     assignments = build_split_assignments(data.X_train, data.X_test, folds)
 
-    pca_rows = load_verified_pca_rows(Path(pca_dir), assignments)
+    if pca_dir is None:
+        pca_dir = PCA_DEFAULT_DIR
+        if not pca_dir.exists():
+            reference_root = Path(output_dir) / "pca_reference"
+            pca_dir = reference_root / "classification"
+            if not pca_dir.exists():
+                run_classification_pca(
+                    cv_folds=cv_folds, jobs=jobs, seed=seed, data=data, output_dir=reference_root,
+                )
+    pca_dir = Path(pca_dir)
+    pca_rows = load_verified_pca_rows(pca_dir, assignments)
+    metadata_path = pca_dir / "metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    expected_pca = {
+        "task": "classification", "model": "logistic_regression",
+        "seed": seed, "cv_folds": cv_folds, "encoded_matrix": "dense",
+        "selection_metric": "f1",
+        "features": list(data.X_train.columns), "test_evaluated": False,
+    }
+    for key, expected in expected_pca.items():
+        if metadata.get(key) != expected:
+            raise ValueError(f"PCA metadata {key!r} does not match this experiment: {metadata_path}")
+    comparison_grids = {"original": LR_GRID, "pca": {**LR_GRID, "reduce__n_components": PCA_THRESHOLDS}}
+    for name, grid in comparison_grids.items():
+        saved_grid = metadata.get("searches", {}).get(name, {}).get("search_space")
+        if saved_grid != grid:
+            raise ValueError(f"PCA reference uses a different {name} search grid: {metadata_path}")
+
+    print(f"Searching LDA on {len(data.X_train):,} training rows", flush=True)
     lda_row, lda_trials, lda_pipeline = run_lda_search(
         data, folds, seed=seed, jobs=jobs
     )
 
+    encoded_features = int(pca_rows.loc[pca_rows["variant"].eq("Original"), "output_features"].iloc[0])
+    lda_row["encoded_features"] = encoded_features
+    lda_trials["encoded_features"] = encoded_features
     comparison = pd.concat(
         [pca_rows, pd.DataFrame([lda_row])], ignore_index=True, sort=False
     )
     comparison = comparison.sort_values("cv_f1", ascending=False, kind="stable").reset_index(drop=True)
 
+    comparison["selected_for_task"] = comparison.index == 0
     winner_row = comparison.iloc[0]
     winner_variant = str(winner_row["variant"])
     print(f"Selected by mean CV F1: {winner_variant} (F1={winner_row['cv_f1']:.4f})", flush=True)
@@ -341,35 +306,54 @@ def run(
         joblib.dump(winner_pipeline, artifact_path)
         print(f"Saved winning pipeline ({winner_variant}) to {artifact_path}", flush=True)
 
-    comparison.to_csv(target_dir / "comparison.csv", index=False)
+    report = SearchReport(comparison, lda_trials, {("logistic_regression", "lda"): lda_pipeline}, {
+        "lda": {"strategy": "grid", "search_space": LR_GRID, "evaluated_candidates": len(lda_trials)},
+    })
+    write_report(target_dir, report, data.X_train, data.X_test, folds, {
+        "task": "classification_lda_comparison",
+        "selection_metric": "maximum stratified grouped CV F1 (canceled=1)",
+        "classification_threshold": 0.5,
+        "cv_folds": cv_folds, "random_seed": seed,
+        "reused_pca_dir": str(pca_dir), "selected_variant": winner_variant,
+        "test_evaluated": evaluate_test,
+        "artifact_path": str(artifact_path) if evaluate_test else None,
+    })
     lda_trials.to_csv(target_dir / "lda_search_trials.csv", index=False)
-    assignments.to_csv(target_dir / "split_assignments.csv", index=False)
-    (target_dir / "metadata.json").write_text(
-        json.dumps(
-            {
-                "task": "classification_lda_comparison",
-                "selection_metric": "maximum stratified grouped CV F1 (canceled=1)",
-                "classification_threshold": 0.5,
-                "cv_folds": cv_folds,
-                "random_seed": seed,
-                "grid": LR_GRID,
-                "reused_pca_dir": str(pca_dir),
-                "selected_variant": winner_variant,
-                "test_evaluated": evaluate_test,
-                "artifact_path": str(artifact_path) if evaluate_test else None,
-                "train_rows": len(data.X_train),
-                "holdout_rows": len(data.X_test),
-                "features": list(data.X_train.columns),
-                "versions": {
-                    pkg: version(pkg) for pkg in ("pandas", "numpy", "scikit-learn")
-                },
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
     print(f"Reports saved to {target_dir}", flush=True)
     return comparison
+
+
+def print_comparison(comparison: pd.DataFrame) -> None:
+    """Show the main metrics in the terminal while the CSV keeps the full report."""
+    cv_columns = {
+        "variant": "Representation",
+        "output_features": "Features",
+        "cv_f1": "F1 mean",
+        "cv_f1_std": "F1 SD",
+        "cv_precision": "Precision",
+        "cv_recall": "Recall",
+        "cv_roc_auc": "ROC AUC",
+        "cv_average_precision": "Avg precision",
+    }
+    summary = comparison[list(cv_columns)].rename(columns=cv_columns)
+    print("\nCancellation classification - cross-validation")
+    print(summary.to_string(index=False, float_format=lambda value: f"{value:.4f}"))
+
+    if "test_f1" in comparison:
+        test_columns = {
+            "variant": "Representation",
+            "test_accuracy": "Accuracy",
+            "test_f1": "F1",
+            "test_precision": "Precision",
+            "test_recall": "Recall",
+            "test_roc_auc": "ROC AUC",
+            "test_pr_auc": "Avg precision",
+        }
+        holdout = comparison.loc[comparison["test_f1"].notna(), list(test_columns)]
+        print("\nFinal holdout - selected model")
+        print(holdout.rename(columns=test_columns).to_string(
+            index=False, float_format=lambda value: f"{value:.4f}",
+        ))
 
 
 def main() -> None:
@@ -382,9 +366,9 @@ def main() -> None:
     parser.add_argument(
         "--pca-dir",
         type=Path,
-        default=PCA_DEFAULT_DIR,
-        help="Directory containing saved PCA comparison.csv and split_assignments.csv",
+        help="Directory containing the classification PCA reports. Defaults to the standard PCA output or a fresh reference run.",
     )
+    parser.add_argument("--output-dir", type=Path, default=RESULTS_DIR)
     holdout = parser.add_mutually_exclusive_group()
     holdout.add_argument(
         "--evaluate-test",
@@ -405,8 +389,9 @@ def main() -> None:
         jobs=args.jobs,
         pca_dir=args.pca_dir,
         evaluate_test=args.evaluate_test,
+        output_dir=args.output_dir,
     )
-    print("\n" + result.to_string(index=False))
+    print_comparison(result)
 
 
 if __name__ == "__main__":

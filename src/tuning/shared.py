@@ -132,21 +132,43 @@ def compare_pipelines(
     return SearchReport(comparison, pd.DataFrame(trials), configured_pipelines, plans)
 
 
+def build_split_assignments(X_train, X_test, folds) -> pd.DataFrame:
+    """Give each prepared row its partition and, for training rows, its validation fold."""
+    cv_fold = np.zeros(len(X_train), dtype=int)
+    for number, (_, validation) in enumerate(folds, start=1):
+        if np.unique(validation).size != len(validation) or np.any(cv_fold[validation]):
+            raise ValueError("A training row belongs to more than one validation fold")
+        cv_fold[validation] = number
+    if not np.all(cv_fold):
+        raise ValueError("Every training row must belong to a validation fold")
+    assignments = pd.DataFrame({
+        "prepared_row": X_train.index.append(X_test.index),
+        "split": ["train"] * len(X_train) + ["holdout"] * len(X_test),
+        "validation_fold": pd.array([*cv_fold, *([pd.NA] * len(X_test))], dtype="Int64"),
+    })
+    if not assignments["prepared_row"].is_unique:
+        raise ValueError("Training and holdout prepared rows must be unique and disjoint")
+    return assignments.sort_values("prepared_row").reset_index(drop=True)
+
+
 def write_report(
     output_dir: Path, report: SearchReport, X_train, X_test, folds, metadata: dict,
 ) -> None:
-    """Save CV evidence and split membership without writing features or labels."""
+    """Save scores, candidate settings, and the split needed to reproduce them."""
+    assignments = build_split_assignments(X_train, X_test, folds)
     output_dir.mkdir(parents=True, exist_ok=True)
-    cv_fold = np.zeros(len(X_train), dtype=int)
-    for number, (_, validation) in enumerate(folds, start=1):
-        cv_fold[validation] = number
-    assignments = pd.concat([
-        pd.DataFrame({"prepared_row": X_train.index, "split": "train", "validation_fold": cv_fold}),
-        pd.DataFrame({"prepared_row": X_test.index, "split": "holdout", "validation_fold": pd.NA}),
-    ], ignore_index=True)
     report.comparison.to_csv(output_dir / "comparison.csv", index=False)
     report.trials.to_csv(output_dir / "search_trials.csv", index=False)
-   
+    assignments.to_csv(output_dir / "split_assignments.csv", index=False)
+    manifest = {
+        **metadata,
+        "train_rows": len(X_train),
+        "holdout_rows": len(X_test),
+        "features": list(X_train.columns),
+        "searches": report.search_plans,
+        "versions": {name: version(name) for name in ("pandas", "numpy", "scikit-learn", "xgboost")},
+    }
+    (output_dir / "metadata.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
 def add_tuning_arguments(parser, seed: int) -> None:

@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = ROOT / "outputs" / "pca"
 SEED = 382
 PCA_THRESHOLDS = [0.80, 0.90, 0.95]
+LOGISTIC_GRID = {
+    "model__C": [0.01, 0.1, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0],
+    "model__class_weight": [None, "balanced"],
+}
 
 
 def pca_arguments(description: str):
@@ -39,13 +43,13 @@ def pca_arguments(description: str):
     return args
 
 
-def sample_training(X, y, folds, sample_rows, *, classification):
+def sample_training(X, y, folds, sample_rows, *, classification, seed=SEED):
     """Sample from the training partition and preserve each selected row's fold."""
     if sample_rows is None:
         return X, y, folds
 
     positions = np.sort(
-        np.random.default_rng(SEED).choice(len(X), size=min(sample_rows, len(X)), replace=False)
+        np.random.default_rng(seed).choice(len(X), size=min(sample_rows, len(X)), replace=False)
     )
     restricted_folds = [
         (np.flatnonzero(np.isin(positions, train)),
@@ -88,21 +92,60 @@ def save_variance_plot(output_dir, task, pipeline, X_train):
     fig.savefig(output_dir / "explained_variance.png", dpi=160)
 
 
+def build_pca_pipeline(original: Pipeline) -> Pipeline:
+    """Use the experiment's dense preprocessor and full SVD for inference too."""
+    return Pipeline([
+        ("preprocessor", clone(original.named_steps["preprocessor"])),
+        ("reduce", PCA(svd_solver="full")),
+        ("model", clone(original.named_steps["model"])),
+    ])
+
+
+def classification_pca_scoring() -> dict:
+    from src.tuning.classification.search import SCORING
+
+    metrics = {name: SCORING[name] for name in ("f1", "precision", "recall", "roc_auc")}
+    return {**metrics, "average_precision": SCORING["pr_auc"]}
+
+
+def build_original_classifier(seed: int = SEED) -> Pipeline:
+    from sklearn.linear_model import LogisticRegression
+    from src.classification.preprocessing import build_classification_preprocessor
+
+    return Pipeline([
+        ("preprocessor", build_classification_preprocessor().set_params(sparse_threshold=0)),
+        ("model", LogisticRegression(max_iter=1500, random_state=seed)),
+    ])
+
+
+def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=OUTPUT_DIR,
+                           seed=SEED, data=None):
+    """Run the linear experiment independently of the production tree-model registry."""
+    from src.classification.preprocessing import prepare_classification_data
+    from src.data.loader import load_data
+    from src.tuning.classification.search import classification_cv_folds
+
+    if data is None:
+        data = prepare_classification_data(load_data(), random_state=seed)
+    return run_pca_experiment(
+        task="classification", model_name="logistic_regression",
+        pipeline=build_original_classifier(seed), model_grid=LOGISTIC_GRID,
+        data=data, folds=classification_cv_folds(data, cv_folds, seed),
+        scoring=classification_pca_scoring(), selection="f1",
+        output_dir=output_dir, jobs=jobs, sample_rows=sample_rows, seed=seed,
+    )
+
+
 def run_pca_experiment(
     *, task, model_name, pipeline, model_grid, data, folds, scoring, selection,
-    output_dir, jobs, sample_rows,
+    output_dir, jobs, sample_rows, seed=SEED,
 ):
     """Apply identical folds and model grids to original and PCA representations."""
     X_train, y_train, folds = sample_training(
-        data.X_train, data.y_train, folds, sample_rows, classification=task == "classification",
+        data.X_train, data.y_train, folds, sample_rows, classification=task == "classification", seed=seed,
     )
-    pipeline.set_params(preprocessor__sparse_threshold=0)
-    original = clone(pipeline)
-    pca = Pipeline([
-        ("preprocessor", clone(pipeline.named_steps["preprocessor"])),
-        ("reduce", PCA(svd_solver="full")),
-        ("model", clone(pipeline.named_steps["model"])),
-    ])
+    original = clone(pipeline).set_params(preprocessor__sparse_threshold=0)
+    pca = build_pca_pipeline(original)
     grids = {"original": model_grid, "pca": {**model_grid, "reduce__n_components": PCA_THRESHOLDS}}
     rows, trials, fitted, plans = [], [], {}, {}
 
@@ -160,7 +203,7 @@ def run_pca_experiment(
     write_report(task_dir, report, X_train, data.X_test, folds, {
         "task": task, "model": model_name, "selection_metric": selection,
         "selected_representation": comparison.loc[winner, "representation"],
-        "seed": SEED, "cv_folds": len(folds), "sample_rows_requested": sample_rows,
+        "seed": seed, "cv_folds": len(folds), "sample_rows_requested": sample_rows,
         "test_evaluated": False, "encoded_matrix": "dense",
     })
     save_variance_plot(task_dir, task, fitted[(model_name, "pca")], X_train)
@@ -169,13 +212,12 @@ def run_pca_experiment(
 
 
 def main():
-    from src.tuning.classification.pca import run as run_classification
     from src.tuning.regression.pca import run as run_regression
 
     args = pca_arguments("Compare original features and supervised PCA pipelines on City Hotel H2")
     comparison = pd.concat([
         run_regression(**vars(args)),
-        run_classification(**vars(args)),
+        run_classification_pca(**vars(args)),
     ], ignore_index=True)
     comparison.to_csv(args.output_dir / "comparison.csv", index=False)
     print(comparison.to_string(index=False))
