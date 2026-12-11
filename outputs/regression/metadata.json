@@ -1,0 +1,129 @@
+{
+  "task": "regression",
+  "selection_metric": "minimum grouped CV MAE",
+  "cv_folds": 3,
+  "random_seed": 382,
+  "randomized_search_budget": 8,
+  "data_exclusions": {
+    "original_rows": 79330,
+    "zero_night_rows": 331,
+    "retained_rows": 78999
+  },
+  "selected_model": "random_forest",
+  "selected_version": "tuned",
+  "test_evaluated": true,
+  "train_rows": 63639,
+  "holdout_rows": 15360,
+  "features": [
+    "LeadTime",
+    "ArrivalDateYear",
+    "ArrivalDateWeekNumber",
+    "ArrivalDateDayOfMonth",
+    "StaysInWeekendNights",
+    "StaysInWeekNights",
+    "Adults",
+    "Children",
+    "Babies",
+    "IsRepeatedGuest",
+    "PreviousCancellations",
+    "PreviousBookingsNotCanceled",
+    "ArrivalDateMonth",
+    "Meal",
+    "Country",
+    "MarketSegment",
+    "DistributionChannel",
+    "ReservedRoomType",
+    "DepositType",
+    "Agent",
+    "Company",
+    "CustomerType"
+  ],
+  "searches": {
+    "ridge": {
+      "strategy": "grid",
+      "possible_candidates": 5,
+      "evaluated_candidates": 5,
+      "search_space": {
+        "model__alpha": [
+          0.01,
+          0.1,
+          1.0,
+          10.0,
+          100.0
+        ]
+      }
+    },
+    "random_forest": {
+      "strategy": "randomized",
+      "possible_candidates": 72,
+      "evaluated_candidates": 8,
+      "search_space": {
+        "model__n_estimators": [
+          150,
+          250,
+          400
+        ],
+        "model__max_depth": [
+          null,
+          12,
+          20,
+          30
+        ],
+        "model__min_samples_leaf": [
+          1,
+          2,
+          4
+        ],
+        "model__max_features": [
+          0.7,
+          1.0
+        ]
+      }
+    },
+    "xgboost": {
+      "strategy": "randomized",
+      "possible_candidates": 648,
+      "evaluated_candidates": 8,
+      "search_space": {
+        "model__n_estimators": [
+          250,
+          400,
+          650
+        ],
+        "model__max_depth": [
+          3,
+          5,
+          7
+        ],
+        "model__learning_rate": [
+          0.03,
+          0.05,
+          0.1
+        ],
+        "model__subsample": [
+          0.8,
+          1.0
+        ],
+        "model__colsample_bytree": [
+          0.8,
+          1.0
+        ],
+        "model__min_child_weight": [
+          1,
+          5
+        ],
+        "model__reg_lambda": [
+          1,
+          5,
+          10
+        ]
+      }
+    }
+  },
+  "versions": {
+    "pandas": "2.3.3",
+    "numpy": "2.3.5",
+    "scikit-learn": "1.7.2",
+    "xgboost": "3.4.1"
+  }
+}
