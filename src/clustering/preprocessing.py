@@ -1,8 +1,11 @@
 """Preprocessing and leakage audit for Task C (City Hotel H2 clustering).
 
-Only pre-arrival booking characteristics are included in the clustering matrix.
-Supervised targets (IsCanceled, ADR) and post-booking/outcome columns are
-strictly excluded from preprocessing and model fitting.
+Only pre-arrival booking attributes are used. Targets (IsCanceled, ADR) and
+post-booking outcome columns never enter preprocessing or model fitting.
+
+Raw columns (CLUSTERING_FEATURES) are kept for cluster profiling. The model
+matrix uses a smaller, clipped subset: rare history flags turn into extreme
+z-scores after scaling and otherwise dominate distance-based clustering.
 """
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
 RANDOM_STATE = 42
 
@@ -23,74 +26,65 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = ROOT_DIR / "config.yaml"
 DEFAULT_CLEANED_DATA_PATH = ROOT_DIR / "data" / "processed" / "H2_cleaned.csv"
 
+# Raw columns: loaded, audited and summarised in the cluster profiles.
 NUMERIC_FEATURES: list[str] = [
-    "LeadTime",
-    "StaysInWeekendNights",
-    "StaysInWeekNights",
-    "Adults",
-    "Children",
-    "Babies",
-    "IsRepeatedGuest",
-    "PreviousCancellations",
-    "PreviousBookingsNotCanceled",
-    "RequiredCarParkingSpaces",
+    "LeadTime", "StaysInWeekendNights", "StaysInWeekNights", "Adults",
+    "Children", "Babies", "IsRepeatedGuest", "PreviousCancellations",
+    "PreviousBookingsNotCanceled", "RequiredCarParkingSpaces",
     "TotalOfSpecialRequests",
 ]
-
 CATEGORICAL_FEATURES: list[str] = [
-    "MarketSegment",
-    "DepositType",
-    "CustomerType",
-    "Meal",
-    "DistributionChannel",
+    "MarketSegment", "DepositType", "CustomerType", "Meal", "DistributionChannel",
 ]
-
 CLUSTERING_FEATURES: list[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
-FEATURES: list[str] = CLUSTERING_FEATURES
-SEED: int = RANDOM_STATE
+
+# Columns that define the clusters.
+MODEL_NUMERIC: list[str] = [
+    "LeadTime", "StaysInWeekendNights", "StaysInWeekNights", "Adults",
+    "Children", "Babies", "TotalOfSpecialRequests",
+]
+MODEL_CATEGORICAL: list[str] = ["MarketSegment", "DepositType", "CustomerType"]
+ENGINEERED_NUMERIC: list[str] = [
+    "LogLeadTime", "WeekendNights", "WeekNights", "Adults", "HasKids",
+    "SpecialRequests",
+]
+CATEGORICAL_WEIGHT = 0.5      # stops one-hot columns outweighing numeric behaviour
+RARE_CATEGORY_SHARE = 0.02    # rarer levels are grouped together
+
+FEATURES = CLUSTERING_FEATURES
+SEED = RANDOM_STATE
 
 EXCLUDED_LEAKY_COLUMNS: set[str] = {
-    "IsCanceled",
-    "ADR",
-    "ReservationStatus",
-    "ReservationStatusDate",
-    "AssignedRoomType",
-    "BookingChanges",
-    "DaysInWaitingList",
+    "IsCanceled", "ADR", "ReservationStatus", "ReservationStatusDate",
+    "AssignedRoomType", "BookingChanges", "DaysInWaitingList",
 }
-
 POST_HOC_COLUMNS: list[str] = ["IsCanceled", "ADR"]
 
 
 def resolve_cleaned_data_path(config_path: Path | None = None) -> Path:
-    """Resolve data/processed/H2_cleaned.csv from config.yaml when available."""
+    """Resolve the cleaned H2 path from config.yaml (data.cleaned_path)."""
     cfg_path = config_path or DEFAULT_CONFIG_PATH
     if cfg_path.exists():
-        try:
-            import yaml
+        import yaml
 
-            with cfg_path.open("r", encoding="utf-8") as fh:
-                cfg = yaml.safe_load(fh) or {}
-            cleaned_rel = cfg.get("data", {}).get("cleaned_path")
-            if cleaned_rel:
-                candidate = Path(cleaned_rel)
-                return candidate if candidate.is_absolute() else ROOT_DIR / candidate
-        except Exception:
-            pass
+        with cfg_path.open("r", encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh) or {}
+        cleaned = (cfg.get("data") or {}).get("cleaned_path")
+        if cleaned:
+            path = Path(cleaned)
+            return path if path.is_absolute() else ROOT_DIR / path
     return DEFAULT_CLEANED_DATA_PATH
 
 
 def audit_no_leakage(columns: Iterable[str]) -> None:
-    """Ensure no target, outcome, or post-booking columns enter clustering."""
-    found = sorted(set(columns).intersection(EXCLUDED_LEAKY_COLUMNS))
+    """Fail if a target, outcome or post-booking column is used for clustering."""
+    found = sorted(set(columns) & EXCLUDED_LEAKY_COLUMNS)
     if found:
-        raise ValueError(
-            f"Leakage detected: forbidden columns in clustering inputs: {found}"
-        )
+        raise ValueError(f"Leakage detected: forbidden clustering inputs: {found}")
 
 
 def load_h2_cleaned(data_path: Path | str | None = None) -> pd.DataFrame:
-    """Load the cleaned City Hotel (H2) dataset."""
+    """Load the cleaned City Hotel (H2) dataset. H1 is never read."""
     path = Path(data_path) if data_path is not None else resolve_cleaned_data_path()
     if not path.exists():
         raise FileNotFoundError(
@@ -98,94 +92,92 @@ def load_h2_cleaned(data_path: Path | str | None = None) -> pd.DataFrame:
             "Run 'python main.py preprocess' first."
         )
     df = pd.read_csv(path)
-    missing = [col for col in CLUSTERING_FEATURES if col not in df.columns]
+    missing = [c for c in CLUSTERING_FEATURES if c not in df.columns]
     if missing:
-        raise ValueError(
-            f"Missing required clustering columns in '{path}': {missing}"
-        )
-    return df
+        raise ValueError(f"Missing clustering columns in '{path}': {missing}")
+    # Skip non-data rows, such as a repeated header line.
+    booked = pd.to_numeric(df["LeadTime"], errors="coerce").notna()
+    if not booked.all():
+        print(f"[Warning] Skipped {(~booked).sum()} non-data row(s) in {path.name}.")
+    return df[booked].reset_index(drop=True)
 
 
 def extract_clustering_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Extract and sanitize pre-arrival clustering inputs only."""
+    """Extract and sanitise the raw pre-arrival columns."""
     audit_no_leakage(CLUSTERING_FEATURES)
     features = df[CLUSTERING_FEATURES].copy()
-
     for col in NUMERIC_FEATURES:
-        features[col] = pd.to_numeric(features[col], errors="coerce").astype(float)
-        features[col] = features[col].replace([np.inf, -np.inf], np.nan)
-
+        values = pd.to_numeric(features[col], errors="coerce").astype(float)
+        features[col] = values.replace([np.inf, -np.inf], np.nan)
     for col in CATEGORICAL_FEATURES:
         series = features[col].astype("object")
-        non_null = series.notna()
-        cleaned = series[non_null].astype(str).str.strip()
-        series.loc[non_null] = cleaned.replace({"": np.nan, "nan": np.nan, "None": np.nan})
+        present = series.notna()
+        cleaned = series[present].astype(str).str.strip()
+        series.loc[present] = cleaned.replace({"": np.nan, "nan": np.nan, "None": np.nan})
         features[col] = series
-
     return features
 
 
+make_clustering_table = extract_clustering_features
+
+
+def engineer_numeric(X: pd.DataFrame) -> np.ndarray:
+    """Log lead time, cap long tails and merge children/babies into one flag."""
+    kids = (X["Children"].fillna(0) + X["Babies"].fillna(0)) > 0
+    return np.column_stack([
+        np.log1p(X["LeadTime"].clip(lower=0)),
+        X["StaysInWeekendNights"].clip(upper=4),
+        X["StaysInWeekNights"].clip(upper=10),
+        X["Adults"].clip(1, 3),
+        kids.astype(float),
+        X["TotalOfSpecialRequests"].clip(upper=3),
+    ])
+
+
+def engineered_names(transformer, input_names) -> list[str]:
+    return ENGINEERED_NUMERIC
+
+
 def build_clustering_preprocessor() -> ColumnTransformer:
-    """Build dense numeric-scaled and one-hot-encoded preprocessing pipeline."""
-    audit_no_leakage(CLUSTERING_FEATURES)
-
-    numeric_pipeline = Pipeline(
-        steps=[
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-        ]
-    )
-
-    categorical_pipeline = Pipeline(
-        steps=[
-            ("imputer", SimpleImputer(strategy="most_frequent")),
-            (
-                "encoder",
-                OneHotEncoder(handle_unknown="ignore", sparse_output=False),
-            ),
-        ]
-    )
-
+    """Scaled numeric behaviour plus down-weighted compact one-hot categories."""
+    audit_no_leakage(MODEL_NUMERIC + MODEL_CATEGORICAL)
+    numeric = Pipeline([
+        ("engineer", FunctionTransformer(engineer_numeric, feature_names_out=engineered_names)),
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+    ])
+    categorical = Pipeline([
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("encoder", OneHotEncoder(handle_unknown="infrequent_if_exist",
+                                  min_frequency=RARE_CATEGORY_SHARE,
+                                  sparse_output=False)),
+    ])
     return ColumnTransformer(
-        transformers=[
-            ("num", numeric_pipeline, NUMERIC_FEATURES),
-            ("cat", categorical_pipeline, CATEGORICAL_FEATURES),
-        ],
-        remainder="drop",
+        [("num", numeric, MODEL_NUMERIC), ("cat", categorical, MODEL_CATEGORICAL)],
+        transformer_weights={"cat": CATEGORICAL_WEIGHT},
         sparse_threshold=0.0,
     )
 
-SEED = RANDOM_STATE
-FEATURES = CLUSTERING_FEATURES
-
-
-def make_clustering_table(df: pd.DataFrame) -> pd.DataFrame:
-    """Alias for extract_clustering_features."""
-    return extract_clustering_features(df)
 
 def fit_transform_clustering_data(
     df: pd.DataFrame,
 ) -> tuple[np.ndarray, ColumnTransformer, list[str], pd.DataFrame]:
-    """Fit preprocessor on H2 pre-arrival features and return a dense float matrix."""
+    """Fit the preprocessor and return (matrix, preprocessor, names, raw features)."""
     X_df = extract_clustering_features(df)
     preprocessor = build_clustering_preprocessor()
-    X_matrix = np.asarray(preprocessor.fit_transform(X_df), dtype=np.float64)
-
-    if not np.isfinite(X_matrix).all():
+    X = np.asarray(preprocessor.fit_transform(X_df), dtype=np.float64)
+    if not np.isfinite(X).all():
         raise ValueError("Non-finite values found after clustering preprocessing.")
-
-    feature_names = [str(name) for name in preprocessor.get_feature_names_out()]
-    return X_matrix, preprocessor, feature_names, X_df
+    names = [str(n) for n in preprocessor.get_feature_names_out()]
+    return X, preprocessor, names, X_df
 
 
 def save_preprocessor(preprocessor: ColumnTransformer, path: Path | str) -> Path:
-    """Persist fitted clustering preprocessor with joblib."""
-    out_path = Path(path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(preprocessor, out_path)
-    return out_path
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(preprocessor, out)
+    return out
 
 
 def load_preprocessor(path: Path | str) -> ColumnTransformer:
-    """Load a persisted clustering preprocessor."""
     return joblib.load(Path(path))

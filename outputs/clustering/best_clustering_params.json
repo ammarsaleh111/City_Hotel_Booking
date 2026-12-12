@@ -1,0 +1,15 @@
+{
+  "kmeans": {
+    "init": "k-means++",
+    "n_clusters": 3,
+    "n_init": 10
+  },
+  "agglomerative": {
+    "linkage": "ward",
+    "n_clusters": 2
+  },
+  "dbscan": {
+    "eps": 2.5,
+    "min_samples": 50
+  }
+}
