@@ -1,25 +1,35 @@
-"""Compare original and PCA representations for City Hotel cancellation classification."""
+"""Compare original and PCA features for City Hotel cancellation classification.
 
-from src.classification.preprocessing import prepare_classification_data
-from src.data.loader import load_data
-from src.tuning.classification.search import (
-    SCORING, classification_cv_folds, models, pipeline_for, search_spaces,
-)
-from src.tuning.pca_experiment import OUTPUT_DIR, SEED, pca_arguments, run_pca_experiment
+Run from the project root:
+    python -m src.tuning.classification.pca
+    python -m src.tuning.classification.pca --accuracy --jobs 4
+"""
+
+from src.tuning.pca_experiment import pca_arguments, run_classification_pca
+
+run = run_classification_pca
 
 
-def run(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=OUTPUT_DIR):
-    data = prepare_classification_data(load_data(), random_state=SEED)
-    scoring = {metric: SCORING[metric] for metric in ("f1", "precision", "recall", "roc_auc")}
-    scoring["average_precision"] = SCORING["pr_auc"]
-    return run_pca_experiment(
-        task="classification", model_name="logistic_regression",
-        pipeline=pipeline_for(models(SEED)["logistic_regression"]),
-        model_grid=search_spaces()["logistic_regression"], data=data,
-        folds=classification_cv_folds(data, cv_folds, SEED), scoring=scoring, selection="f1",
-        output_dir=output_dir, jobs=jobs, sample_rows=sample_rows,
-    )
+def main() -> None:
+    args = pca_arguments(__doc__, allow_accuracy=True)
+    comparison = run(**vars(args))
+    columns = {
+        "representation": "Representation",
+        "output_features": "Features",
+        "cv_f1": "F1",
+        "cv_precision": "Precision",
+        "cv_recall": "Recall",
+        "cv_roc_auc": "ROC AUC",
+    }
+    summary = comparison[list(columns)].rename(columns=columns)
+    if args.accuracy:
+        summary.insert(2, "Accuracy", comparison["cv_accuracy"])
+
+    winner = comparison.loc[comparison["selected_for_task"], "representation"].item()
+    metric = "accuracy" if args.accuracy else "F1"
+    print(f"\nCancellation classification - selected by mean CV {metric}: {winner}")
+    print(summary.to_string(index=False, float_format=lambda score: f"{score:.4f}"))
 
 
 if __name__ == "__main__":
-    run(**vars(pca_arguments(__doc__)))
+    main()

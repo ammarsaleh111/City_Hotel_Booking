@@ -17,6 +17,7 @@ from src.tuning.shared import SearchReport, summarize_cv, write_report
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = ROOT / "outputs" / "pca"
+ACCURACY_OUTPUT_DIR = ROOT / "outputs" / "pca_accuracy"
 SEED = 382
 PCA_THRESHOLDS = [0.80, 0.90, 0.95]
 LOGISTIC_GRID = {
@@ -25,21 +26,25 @@ LOGISTIC_GRID = {
 }
 
 
-def pca_arguments(description: str):
+def pca_arguments(description: str, *, allow_accuracy: bool = False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--cv-folds", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=1, help="Number of concurrent CV fits")
     parser.add_argument("--sample-rows", type=int, help="Check the workflow on a training-only sample")
     parser.add_argument("--output-dir", type=Path, help="Override the PCA report directory")
+    if allow_accuracy:
+        parser.add_argument(
+            "--accuracy", action="store_true",
+            help="Use the extended PCA grid and select by grouped CV accuracy.",
+        )
     args = parser.parse_args()
     if args.cv_folds < 2 or args.jobs < 1:
         parser.error("--cv-folds must be at least 2 and --jobs must be positive")
     if args.sample_rows is not None and args.sample_rows < 1:
         parser.error("--sample-rows must be positive")
     if args.output_dir is None:
-        args.output_dir = (
-            OUTPUT_DIR if args.sample_rows is None else OUTPUT_DIR / f"smoke_{args.sample_rows}"
-        )
+        base_dir = ACCURACY_OUTPUT_DIR if getattr(args, "accuracy", False) else OUTPUT_DIR
+        args.output_dir = base_dir if args.sample_rows is None else base_dir / f"smoke_{args.sample_rows}"
     return args
 
 
@@ -79,7 +84,7 @@ def save_variance_plot(output_dir, task, pipeline, X_train):
     ax = fig.subplots()
     ax.plot(components, cumulative, color="#19647e", linewidth=2)
     ax.axhline(selected.n_components, color="#92401b", ls="--",
-               label=f"Selected threshold {selected.n_components:.0%}")
+               label=f"Selected threshold {selected.n_components:.1%}")
     ax.axvline(selected_count, color="#64748b", ls=":", linewidth=1)
     ax.scatter(selected_count, actual_variance, color="#92401b", zorder=3,
                label=f"{selected_count} components, {actual_variance:.1%} retained")
@@ -118,8 +123,8 @@ def build_original_classifier(seed: int = SEED) -> Pipeline:
     ])
 
 
-def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=OUTPUT_DIR,
-                           seed=SEED, data=None):
+def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=None,
+                           seed=SEED, data=None, accuracy=False):
     """Run the linear experiment independently of the production tree-model registry."""
     from src.classification.preprocessing import prepare_classification_data
     from src.data.loader import load_data
@@ -127,18 +132,31 @@ def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=O
 
     if data is None:
         data = prepare_classification_data(load_data(), random_state=seed)
+    if output_dir is None:
+        output_dir = ACCURACY_OUTPUT_DIR if accuracy else OUTPUT_DIR
+    scoring = classification_pca_scoring()
+    model_grid = LOGISTIC_GRID
+    pca_grid = None
+    if accuracy:
+        scoring = {"accuracy": "accuracy", **scoring}
+        model_grid = {**LOGISTIC_GRID, "model__C": [0.01, 0.1, 1.0, 10.0]}
+        pca_grid = {
+            "reduce__n_components": [0.95, 0.97, 0.99, 0.999],
+            "reduce__whiten": [False, True],
+        }
     return run_pca_experiment(
         task="classification", model_name="logistic_regression",
-        pipeline=build_original_classifier(seed), model_grid=LOGISTIC_GRID,
+        pipeline=build_original_classifier(seed), model_grid=model_grid,
         data=data, folds=classification_cv_folds(data, cv_folds, seed),
-        scoring=classification_pca_scoring(), selection="f1",
+        scoring=scoring, selection="accuracy" if accuracy else "f1",
         output_dir=output_dir, jobs=jobs, sample_rows=sample_rows, seed=seed,
+        pca_grid=pca_grid,
     )
 
 
 def run_pca_experiment(
     *, task, model_name, pipeline, model_grid, data, folds, scoring, selection,
-    output_dir, jobs, sample_rows, seed=SEED,
+    output_dir, jobs, sample_rows, seed=SEED, pca_grid=None,
 ):
     """Apply identical folds and model grids to original and PCA representations."""
     X_train, y_train, folds = sample_training(
@@ -146,7 +164,8 @@ def run_pca_experiment(
     )
     original = clone(pipeline).set_params(preprocessor__sparse_threshold=0)
     pca = build_pca_pipeline(original)
-    grids = {"original": model_grid, "pca": {**model_grid, "reduce__n_components": PCA_THRESHOLDS}}
+    reduction_grid = pca_grid if pca_grid is not None else {"reduce__n_components": PCA_THRESHOLDS}
+    grids = {"original": model_grid, "pca": {**model_grid, **reduction_grid}}
     rows, trials, fitted, plans = [], [], {}, {}
 
     for representation, estimator in (("original", original), ("pca", pca)):

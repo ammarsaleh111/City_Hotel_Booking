@@ -2,6 +2,7 @@
 
 Run from project root:
     python -m src.tuning.classification.lda
+    python -m src.tuning.classification.lda --accuracy --jobs 4
     python -m src.tuning.classification.lda --pca-dir outputs/pca/classification
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
-from sklearn.model_selection import GridSearchCV
+from sklearn.model_selection import GridSearchCV, cross_validate
 from sklearn.pipeline import Pipeline
 
 from src.classification.preprocessing import (
@@ -323,6 +324,76 @@ def run(
     return comparison
 
 
+def run_accuracy_comparison(
+    *, cv_folds: int = 3, seed: int = SEED, jobs: int = 1,
+    output_dir: Path = RESULTS_DIR, evaluate_test: bool = False,
+    data: ClassificationData | None = None,
+) -> pd.DataFrame:
+    """Compare the previously selected accuracy settings on the same grouped folds."""
+    if cv_folds < 2 or jobs < 1:
+        raise ValueError("cv_folds must be >= 2 and jobs must be >= 1")
+    if data is None:
+        data = prepare_classification_data(load_data(), random_state=seed)
+    folds = build_cv_folds(data, cv_folds, seed)
+    settings = {
+        "Original": {"model__C": 0.01, "model__class_weight": "balanced"},
+        "PCA": {"reduce__n_components": 0.999, "reduce__whiten": False,
+                "model__C": 0.01, "model__class_weight": "balanced"},
+        "LDA": {"lda__solver": "eigen", "lda__shrinkage": 0.05,
+                "model__C": 0.1, "model__class_weight": None},
+    }
+    original = build_original_classifier(seed)
+    variants = {
+        "Original": original.set_params(**settings["Original"]),
+        "PCA": build_pca_pipeline(original).set_params(**settings["PCA"]),
+        "LDA": build_lda_pipeline(seed).set_params(**settings["LDA"]),
+    }
+    scoring = {"accuracy": "accuracy", **classification_pca_scoring()}
+    rows = []
+    for variant, pipeline in variants.items():
+        print(f"Evaluating {variant} with the selected accuracy settings", flush=True)
+        scores = cross_validate(
+            pipeline, data.X_train, data.y_train, cv=folds, scoring=scoring,
+            n_jobs=jobs, pre_dispatch="n_jobs", error_score="raise",
+        )
+        summary = summarize_cv({metric: scores[f"test_{metric}"] for metric in scoring}, scoring)
+        pipeline.fit(data.X_train, data.y_train)
+        feature_count = pipeline[:-1].transform(data.X_train.iloc[:1]).shape[1]
+        rows.append({
+            "variant": variant, "output_features": feature_count, **summary,
+            "mean_fold_fit_seconds": float(scores["fit_time"].mean()),
+            "parameters": json.dumps(settings[variant], sort_keys=True),
+        })
+
+    trials = pd.DataFrame(rows)
+    comparison = trials.sort_values(
+        ["cv_accuracy", "cv_f1"], ascending=False, kind="stable",
+    ).reset_index(drop=True)
+    winner = str(comparison.loc[0, "variant"])
+    target_dir = Path(output_dir) / "accuracy"
+    if evaluate_test:
+        target_dir = target_dir / "final"
+        for metric, score in holdout_metrics(variants[winner], data.X_test, data.y_test).items():
+            comparison.loc[0, metric] = score
+        target_dir.mkdir(parents=True, exist_ok=True)
+        joblib.dump(variants[winner], target_dir / "best_pipeline.joblib")
+
+    report = SearchReport(
+        comparison, trials,
+        {("logistic_regression", name): pipe for name, pipe in variants.items()},
+        {name: {"strategy": "fixed", "parameters": params} for name, params in settings.items()},
+    )
+    write_report(target_dir, report, data.X_train, data.X_test, folds, {
+        "task": "classification_accuracy_comparison",
+        "selection_metric": "mean grouped CV accuracy, then CV F1",
+        "selected_variant": winner, "classification_threshold": 0.5,
+        "cv_folds": cv_folds, "random_seed": seed, "test_evaluated": evaluate_test,
+    })
+    print(f"Selected by mean CV accuracy: {winner}", flush=True)
+    print(f"Reports saved to {target_dir}", flush=True)
+    return comparison
+
+
 def print_comparison(comparison: pd.DataFrame) -> None:
     """Show the main metrics in the terminal while the CSV keeps the full report."""
     cv_columns = {
@@ -335,6 +406,17 @@ def print_comparison(comparison: pd.DataFrame) -> None:
         "cv_roc_auc": "ROC AUC",
         "cv_average_precision": "Avg precision",
     }
+    if "cv_accuracy" in comparison:
+        cv_columns = {
+            "variant": "Representation",
+            "output_features": "Features",
+            "cv_accuracy": "Accuracy",
+            "cv_accuracy_std": "Accuracy SD",
+            "cv_f1": "F1",
+            "cv_precision": "Precision",
+            "cv_recall": "Recall",
+            "cv_roc_auc": "ROC AUC",
+        }
     summary = comparison[list(cv_columns)].rename(columns=cv_columns)
     print("\nCancellation classification - cross-validation")
     print(summary.to_string(index=False, float_format=lambda value: f"{value:.4f}"))
@@ -368,6 +450,10 @@ def main() -> None:
         type=Path,
         help="Directory containing the classification PCA reports. Defaults to the standard PCA output or a fresh reference run.",
     )
+    parser.add_argument(
+        "--accuracy", action="store_true",
+        help="Compare the selected Original, PCA, and LDA settings by mean CV accuracy.",
+    )
     parser.add_argument("--output-dir", type=Path, default=RESULTS_DIR)
     holdout = parser.add_mutually_exclusive_group()
     holdout.add_argument(
@@ -383,14 +469,14 @@ def main() -> None:
     )
     parser.set_defaults(evaluate_test=False)
     args = parser.parse_args()
-    result = run(
-        cv_folds=args.cv_folds,
-        seed=args.seed,
-        jobs=args.jobs,
-        pca_dir=args.pca_dir,
-        evaluate_test=args.evaluate_test,
-        output_dir=args.output_dir,
-    )
+    options = dict(cv_folds=args.cv_folds, seed=args.seed, jobs=args.jobs,
+                   evaluate_test=args.evaluate_test, output_dir=args.output_dir)
+    if args.accuracy:
+        if args.pca_dir is not None:
+            parser.error("--accuracy evaluates the selected PCA settings directly and cannot use --pca-dir.")
+        result = run_accuracy_comparison(**options)
+    else:
+        result = run(pca_dir=args.pca_dir, **options)
     print_comparison(result)
 
 
