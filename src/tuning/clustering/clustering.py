@@ -1,8 +1,10 @@
-"""Systematic unsupervised hyperparameter search for City Hotel (H2) clustering.
+"""Parameter search for City Hotel (H2) clustering using internal metrics only.
 
-Covers K-Means (full dataset), Agglomerative Clustering (reproducible sample),
-and DBSCAN (reproducible sample) using internal metrics only:
-Silhouette Score, Davies-Bouldin Index, and Calinski-Harabasz Index.
+Selection rule (applied to every algorithm): among configurations where every
+cluster holds at least MIN_CLUSTER_PCT of points, noise is at most
+MAX_NOISE_PCT and the cluster count is in range, take the highest Silhouette,
+then the lowest Davies-Bouldin, then the highest Calinski-Harabasz.
+K-Means additionally requires 3-6 clusters so the segments are usable.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans
+from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
 from sklearn.metrics import (
     calinski_harabasz_score,
     davies_bouldin_score,
@@ -34,36 +36,26 @@ DEFAULT_AGG_SAMPLE_SIZE = 5000
 DEFAULT_DBSCAN_SAMPLE_SIZE = 10000
 DEFAULT_SILHOUETTE_SAMPLE_SIZE = 10000
 
-KMEANS_BASELINE_PARAMS: dict[str, Any] = {
-    "n_clusters": 3,
-    "init": "k-means++",
-    "n_init": 10,
-}
-AGGLOMERATIVE_BASELINE_PARAMS: dict[str, Any] = {
-    "n_clusters": 3,
-    "linkage": "ward",
-}
-DBSCAN_BASELINE_PARAMS: dict[str, Any] = {
-    "eps": 1.5,
-    "min_samples": 10,
-}
+MIN_CLUSTER_PCT = 5.0
+MAX_NOISE_PCT = 20.0
+KMEANS_K_RANGE = (3, 6)
 
-KMEANS_K_GRID: list[int] = [2, 3, 4, 5, 6, 7, 8]
-AGGLOMERATIVE_K_GRID: list[int] = [2, 3, 4, 5, 6]
-AGGLOMERATIVE_LINKAGE_GRID: list[str] = ["ward", "complete", "average"]
-DBSCAN_EPS_GRID: list[float] = [0.8, 1.2, 1.5, 2.0, 2.5]
-DBSCAN_MIN_SAMPLES_GRID: list[int] = [10, 20, 50]
+KMEANS_BASELINE_PARAMS = {"n_clusters": 3, "init": "k-means++", "n_init": 10}
+AGGLOMERATIVE_BASELINE_PARAMS = {"n_clusters": 3, "linkage": "ward"}
+DBSCAN_BASELINE_PARAMS = {"eps": 1.5, "min_samples": 10}
+
+KMEANS_K_GRID = [2, 3, 4, 5, 6, 7, 8]
+AGGLOMERATIVE_K_GRID = [2, 3, 4, 5, 6]
+AGGLOMERATIVE_LINKAGE_GRID = ["ward", "complete", "average"]
+DBSCAN_EPS_GRID = [0.8, 1.2, 1.5, 2.0, 2.5]
+DBSCAN_MIN_SAMPLES_GRID = [10, 20, 50]
 
 
-def get_sample_indices(
-    n_rows: int,
-    sample_size: int,
-    random_state: int = RANDOM_STATE,
-) -> np.ndarray:
-    """Return reproducible random row indices without replacement."""
-    n = min(int(sample_size), int(n_rows))
+def get_sample_indices(n_rows: int, sample_size: int,
+                       random_state: int = RANDOM_STATE) -> np.ndarray:
+    """Reproducible random row indices without replacement."""
     rng = np.random.default_rng(random_state)
-    return rng.choice(n_rows, size=n, replace=False)
+    return rng.choice(n_rows, size=min(int(sample_size), int(n_rows)), replace=False)
 
 
 def compute_internal_metrics(
@@ -71,286 +63,93 @@ def compute_internal_metrics(
     labels: np.ndarray,
     silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
     random_state: int = RANDOM_STATE,
-    ignore_noise: bool = False,
 ) -> dict[str, Any]:
-    """Compute Silhouette, Davies-Bouldin, and Calinski-Harabasz scores.
-
-    When ignore_noise=True (DBSCAN), label -1 is excluded from cluster counts
-    and metric calculations while its share is recorded in noise_pct.
-    """
-    labels_arr = np.asarray(labels)
-    if ignore_noise:
-        noise_mask = labels_arr == -1
-        noise_pct = float(noise_mask.mean() * 100.0)
-        valid_mask = ~noise_mask
-        X_eval = X[valid_mask]
-        labels_eval = labels_arr[valid_mask]
-    else:
-        noise_pct = 0.0
-        X_eval = X
-        labels_eval = labels_arr
-
-    unique_clusters = np.unique(labels_eval)
-    n_clusters_found = int(len(unique_clusters))
-
-    if n_clusters_found < 2 or len(labels_eval) <= n_clusters_found:
-        return {
-            "n_clusters_found": n_clusters_found,
-            "noise_pct": round(noise_pct, 2),
-            "silhouette": np.nan,
-            "davies_bouldin": np.nan,
-            "calinski_harabasz": np.nan,
-            "valid": False,
-        }
-
-    sil_n = min(int(silhouette_sample_size), len(X_eval))
-    sil = float(
-        silhouette_score(
-            X_eval,
-            labels_eval,
-            sample_size=sil_n if sil_n < len(X_eval) else None,
-            random_state=random_state,
-        )
-    )
-    db = float(davies_bouldin_score(X_eval, labels_eval))
-    ch = float(calinski_harabasz_score(X_eval, labels_eval))
-
-    return {
-        "n_clusters_found": n_clusters_found,
-        "noise_pct": round(noise_pct, 2),
-        "silhouette": round(sil, 4),
-        "davies_bouldin": round(db, 4),
-        "calinski_harabasz": round(ch, 2),
-        "valid": True,
+    """Internal metrics on non-noise points (label -1 is DBSCAN noise)."""
+    labels = np.asarray(labels)
+    keep = labels != -1
+    X_eval, y = X[keep], labels[keep]
+    _, counts = np.unique(y, return_counts=True)
+    k = len(counts)
+    result = {
+        "n_clusters_found": int(k),
+        "noise_pct": round(float(100 * (~keep).mean()), 2),
+        "min_cluster_pct": round(float(100 * counts.min() / len(labels)), 2) if k else 0.0,
+        "silhouette": np.nan,
+        "davies_bouldin": np.nan,
+        "calinski_harabasz": np.nan,
+        "valid": False,
     }
+    if k < 2 or len(y) <= k:
+        return result
+    n = min(int(silhouette_sample_size), len(y))
+    result.update(
+        silhouette=round(float(silhouette_score(
+            X_eval, y, sample_size=n if n < len(y) else None,
+            random_state=random_state)), 4),
+        davies_bouldin=round(float(davies_bouldin_score(X_eval, y)), 4),
+        calinski_harabasz=round(float(calinski_harabasz_score(X_eval, y)), 2),
+        valid=True,
+    )
+    return result
 
 
-def evaluate_kmeans(
-    X_full: np.ndarray,
-    params: dict[str, Any],
-    silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
-    random_state: int = RANDOM_STATE,
-) -> tuple[KMeans, np.ndarray, dict[str, Any]]:
-    """Fit K-Means on the full dataset and compute internal metrics."""
+def _fit_and_score(algorithm, model, X, params, silhouette_sample_size, random_state):
     start = time.perf_counter()
-    model = KMeans(
-        n_clusters=int(params["n_clusters"]),
-        init=params.get("init", "k-means++"),
-        n_init=int(params.get("n_init", 10)),
-        random_state=random_state,
-    )
-    labels = model.fit_predict(X_full)
-    metrics = compute_internal_metrics(
-        X_full,
-        labels,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-        ignore_noise=False,
-    )
-    runtime_sec = round(time.perf_counter() - start, 3)
-
+    labels = model.fit_predict(X)
+    metrics = compute_internal_metrics(X, labels, silhouette_sample_size, random_state)
     record = {
-        "algorithm": "kmeans",
+        "algorithm": algorithm,
         "parameters": json.dumps(params, sort_keys=True),
-        "n_clusters_param": int(params["n_clusters"]),
-        "linkage": None,
-        "eps": None,
-        "min_samples": None,
-        "n_samples_fitted": int(len(X_full)),
-        "inertia": round(float(model.inertia_), 2),
-        "runtime_sec": runtime_sec,
+        "n_clusters_param": params.get("n_clusters"),
+        "linkage": params.get("linkage"),
+        "eps": params.get("eps"),
+        "min_samples": params.get("min_samples"),
+        "n_samples_fitted": int(len(X)),
+        "inertia": round(float(model.inertia_), 2) if hasattr(model, "inertia_") else np.nan,
+        "runtime_sec": round(time.perf_counter() - start, 3),
         **metrics,
     }
     return model, labels, record
 
 
-def evaluate_agglomerative(
-    X_sample: np.ndarray,
-    params: dict[str, Any],
-    silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
-    random_state: int = RANDOM_STATE,
-) -> tuple[AgglomerativeClustering, np.ndarray, dict[str, Any]]:
-    """Fit Agglomerative Clustering on a reproducible sample."""
-    start = time.perf_counter()
-    model = AgglomerativeClustering(
-        n_clusters=int(params["n_clusters"]),
-        linkage=str(params["linkage"]),
-    )
-    labels = model.fit_predict(X_sample)
-    metrics = compute_internal_metrics(
-        X_sample,
-        labels,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-        ignore_noise=False,
-    )
-    runtime_sec = round(time.perf_counter() - start, 3)
-
-    record = {
-        "algorithm": "agglomerative",
-        "parameters": json.dumps(params, sort_keys=True),
-        "n_clusters_param": int(params["n_clusters"]),
-        "linkage": str(params["linkage"]),
-        "eps": None,
-        "min_samples": None,
-        "n_samples_fitted": int(len(X_sample)),
-        "inertia": np.nan,
-        "runtime_sec": runtime_sec,
-        **metrics,
-    }
-    return model, labels, record
+def evaluate_kmeans(X, params, silhouette_sample_size=DEFAULT_SILHOUETTE_SAMPLE_SIZE,
+                    random_state=RANDOM_STATE):
+    model = KMeans(n_clusters=params["n_clusters"], init=params.get("init", "k-means++"),
+                   n_init=params.get("n_init", 10), random_state=random_state)
+    return _fit_and_score("kmeans", model, X, params, silhouette_sample_size, random_state)
 
 
-def evaluate_dbscan(
-    X_sample: np.ndarray,
-    params: dict[str, Any],
-    silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
-    random_state: int = RANDOM_STATE,
-) -> tuple[DBSCAN, np.ndarray, dict[str, Any]]:
-    """Fit DBSCAN on a reproducible sample and score non-noise points."""
-    start = time.perf_counter()
-    model = DBSCAN(
-        eps=float(params["eps"]),
-        min_samples=int(params["min_samples"]),
-        n_jobs=-1,
-    )
-    labels = model.fit_predict(X_sample)
-    metrics = compute_internal_metrics(
-        X_sample,
-        labels,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-        ignore_noise=True,
-    )
-    runtime_sec = round(time.perf_counter() - start, 3)
-
-    record = {
-        "algorithm": "dbscan",
-        "parameters": json.dumps(params, sort_keys=True),
-        "n_clusters_param": None,
-        "linkage": None,
-        "eps": float(params["eps"]),
-        "min_samples": int(params["min_samples"]),
-        "n_samples_fitted": int(len(X_sample)),
-        "inertia": np.nan,
-        "runtime_sec": runtime_sec,
-        **metrics,
-    }
-    return model, labels, record
+def evaluate_agglomerative(X, params, silhouette_sample_size=DEFAULT_SILHOUETTE_SAMPLE_SIZE,
+                           random_state=RANDOM_STATE):
+    model = AgglomerativeClustering(n_clusters=params["n_clusters"], linkage=params["linkage"])
+    return _fit_and_score("agglomerative", model, X, params, silhouette_sample_size, random_state)
 
 
-def _select_best_record(
-    records: list[dict[str, Any]],
-    max_preferred_noise_pct: float | None = None,
-) -> dict[str, Any] | None:
-    """Pick the best valid trial: highest Silhouette, then lowest DB, highest CH."""
-    valid = [r for r in records if r["valid"] and np.isfinite(r["silhouette"])]
+def evaluate_dbscan(X, params, silhouette_sample_size=DEFAULT_SILHOUETTE_SAMPLE_SIZE,
+                    random_state=RANDOM_STATE):
+    model = DBSCAN(eps=params["eps"], min_samples=params["min_samples"], n_jobs=-1)
+    return _fit_and_score("dbscan", model, X, params, silhouette_sample_size, random_state)
+
+
+def select_best_record(records: list[dict[str, Any]], min_k: int = 2,
+                       max_k: int = 10) -> dict[str, Any]:
+    """Apply the selection rule described in the module docstring."""
+    valid = [r for r in records if r["valid"]]
     if not valid:
-        return None
-
-    candidates = valid
-    if max_preferred_noise_pct is not None:
-        low_noise = [r for r in valid if r["noise_pct"] < max_preferred_noise_pct]
-        if low_noise:
-            candidates = low_noise
-
-    return max(
-        candidates,
-        key=lambda r: (
-            r["silhouette"],
-            -r["davies_bouldin"],
-            r["calinski_harabasz"],
-        ),
-    )
-
-
-def tune_kmeans(
-    X_full: np.ndarray,
-    k_values: list[int] | None = None,
-    silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
-    random_state: int = RANDOM_STATE,
-) -> tuple[list[dict[str, Any]], dict[str, Any], KMeans, np.ndarray]:
-    """Sweep k on the full dataset and return all trials plus the optimal model."""
-    grid = k_values or KMEANS_K_GRID
-    records: list[dict[str, Any]] = []
-    fitted: dict[int, tuple[KMeans, np.ndarray]] = {}
-
-    for k in grid:
-        params = {"n_clusters": int(k), "init": "k-means++", "n_init": 10}
-        model, labels, rec = evaluate_kmeans(
-            X_full,
-            params,
-            silhouette_sample_size=silhouette_sample_size,
-            random_state=random_state,
-        )
-        records.append(rec)
-        fitted[int(k)] = (model, labels)
-
-    best = _select_best_record(records)
-    if best is None:
-        raise RuntimeError("No valid K-Means configuration found during tuning.")
-
-    best_k = int(best["n_clusters_param"])
-    best_model, best_labels = fitted[best_k]
-    return records, best, best_model, best_labels
-
-
-def tune_agglomerative(
-    X_sample: np.ndarray,
-    k_values: list[int] | None = None,
-    linkages: list[str] | None = None,
-    silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
-    random_state: int = RANDOM_STATE,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Grid-search n_clusters and linkage for Agglomerative Clustering."""
-    ks = k_values or AGGLOMERATIVE_K_GRID
-    methods = linkages or AGGLOMERATIVE_LINKAGE_GRID
-    records: list[dict[str, Any]] = []
-
-    for method in methods:
-        for k in ks:
-            params = {"n_clusters": int(k), "linkage": method}
-            _, _, rec = evaluate_agglomerative(
-                X_sample,
-                params,
-                silhouette_sample_size=silhouette_sample_size,
-                random_state=random_state,
-            )
-            records.append(rec)
-
-    best = _select_best_record(records)
-    if best is None:
-        raise RuntimeError("No valid Agglomerative configuration found during tuning.")
-    return records, best
-
-
-def tune_dbscan(
-    X_sample: np.ndarray,
-    eps_values: list[float] | None = None,
-    min_samples_values: list[int] | None = None,
-    silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
-    random_state: int = RANDOM_STATE,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Grid-search eps and min_samples for DBSCAN, handling <2 cluster trials safely."""
-    eps_grid = eps_values or DBSCAN_EPS_GRID
-    ms_grid = min_samples_values or DBSCAN_MIN_SAMPLES_GRID
-    records: list[dict[str, Any]] = []
-
-    for eps in eps_grid:
-        for ms in ms_grid:
-            params = {"eps": float(eps), "min_samples": int(ms)}
-            _, _, rec = evaluate_dbscan(
-                X_sample,
-                params,
-                silhouette_sample_size=silhouette_sample_size,
-                random_state=random_state,
-            )
-            records.append(rec)
-
-    best = _select_best_record(records, max_preferred_noise_pct=50.0)
-    if best is None:
-        best = max(records, key=lambda r: (r["n_clusters_found"], -r["noise_pct"]))
-    return records, best
+        raise RuntimeError("No configuration produced at least two clusters.")
+    eligible = [
+        r for r in valid
+        if r["min_cluster_pct"] >= MIN_CLUSTER_PCT
+        and r["noise_pct"] <= MAX_NOISE_PCT
+        and min_k <= r["n_clusters_found"] <= max_k
+    ]
+    if not eligible:
+        print(f"[Warning] No {records[0]['algorithm']} trial met the size/noise rule; "
+              "using the best silhouette. Inspect these clusters before reporting them.")
+    best = max(eligible or valid, key=lambda r: (
+        r["silhouette"], -r["davies_bouldin"], r["calinski_harabasz"]))
+    best["met_selection_rule"] = bool(eligible)
+    return best
 
 
 def run_clustering_tuning(
@@ -359,69 +158,56 @@ def run_clustering_tuning(
     dbscan_sample_size: int = DEFAULT_DBSCAN_SAMPLE_SIZE,
     silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
     random_state: int = RANDOM_STATE,
-    agg_indices: np.ndarray | None = None,
-    dbscan_indices: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Run hyperparameter tuning for all 3 clustering algorithms."""
-    if agg_indices is None:
-        agg_indices = get_sample_indices(len(X_full), agg_sample_size, random_state)
-    if dbscan_indices is None:
-        dbscan_indices = get_sample_indices(
-            len(X_full), dbscan_sample_size, random_state
-        )
+    """Tune all three algorithms and return every trial plus the winners."""
+    agg_indices = get_sample_indices(len(X_full), agg_sample_size, random_state)
+    db_indices = get_sample_indices(len(X_full), dbscan_sample_size, random_state)
+    X_agg, X_db = X_full[agg_indices], X_full[db_indices]
+    args = (silhouette_sample_size, random_state)
 
-    X_agg = X_full[agg_indices]
-    X_dbscan = X_full[dbscan_indices]
+    print(f"[Tuning] K-Means (full n={len(X_full):,}, k={KMEANS_K_GRID})...", flush=True)
+    km = {k: evaluate_kmeans(X_full, {**KMEANS_BASELINE_PARAMS, "n_clusters": k}, *args)
+          for k in KMEANS_K_GRID}
+    km_records = [v[2] for v in km.values()]
+    best_km = select_best_record(km_records, *KMEANS_K_RANGE)
+    best_model, best_labels, _ = km[best_km["n_clusters_param"]]
 
-    print(
-        f"[Tuning] K-Means (full n={len(X_full):,}, k={KMEANS_K_GRID})...",
-        flush=True,
-    )
-    kmeans_records, best_kmeans, best_kmeans_model, best_kmeans_labels = tune_kmeans(
-        X_full,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-    )
+    print(f"[Tuning] Agglomerative (sample n={len(X_agg):,})...", flush=True)
+    agg_records = [
+        evaluate_agglomerative(X_agg, {"n_clusters": k, "linkage": method}, *args)[2]
+        for method in AGGLOMERATIVE_LINKAGE_GRID for k in AGGLOMERATIVE_K_GRID
+    ]
 
-    print(
-        f"[Tuning] Agglomerative (sample n={len(X_agg):,}, "
-        f"k={AGGLOMERATIVE_K_GRID}, linkage={AGGLOMERATIVE_LINKAGE_GRID})...",
-        flush=True,
-    )
-    agg_records, best_agg = tune_agglomerative(
-        X_agg,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-    )
+    print(f"[Tuning] DBSCAN (sample n={len(X_db):,})...", flush=True)
+    db_records = [
+        evaluate_dbscan(X_db, {"eps": eps, "min_samples": ms}, *args)[2]
+        for eps in DBSCAN_EPS_GRID for ms in DBSCAN_MIN_SAMPLES_GRID
+    ]
 
-    print(
-        f"[Tuning] DBSCAN (sample n={len(X_dbscan):,}, "
-        f"eps={DBSCAN_EPS_GRID}, min_samples={DBSCAN_MIN_SAMPLES_GRID})...",
-        flush=True,
-    )
-    dbscan_records, best_dbscan = tune_dbscan(
-        X_dbscan,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-    )
-
-    all_records = kmeans_records + agg_records + dbscan_records
-    trials_df = pd.DataFrame(all_records)
-    kmeans_trials_df = pd.DataFrame(kmeans_records)
-
-    return {
-        "trials_df": trials_df,
-        "kmeans_trials_df": kmeans_trials_df,
-        "best_records": {
-            "kmeans": best_kmeans,
-            "agglomerative": best_agg,
-            "dbscan": best_dbscan,
-        },
-        "best_kmeans_model": best_kmeans_model,
-        "best_kmeans_labels": best_kmeans_labels,
-        "agg_indices": agg_indices,
-        "dbscan_indices": dbscan_indices,
+    best_records = {
+        "kmeans": best_km,
+        "agglomerative": select_best_record(agg_records),
+        "dbscan": select_best_record(db_records),
     }
+    return {
+        "trials_df": pd.DataFrame(km_records + agg_records + db_records),
+        "kmeans_trials_df": pd.DataFrame(km_records),
+        "best_records": best_records,
+        "best_kmeans_model": best_model,
+        "best_kmeans_labels": best_labels,
+        "agg_indices": agg_indices,
+        "dbscan_indices": db_indices,
+    }
+
+
+def save_search_results(results: dict[str, Any]) -> None:
+    """Write all trials and the winning parameters."""
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    results["trials_df"].to_csv(OUTPUTS_DIR / "clustering_search_trials.csv", index=False)
+    best = {name: json.loads(rec["parameters"])
+            for name, rec in results["best_records"].items()}
+    (OUTPUTS_DIR / "best_clustering_params.json").write_text(
+        json.dumps(best, indent=2), encoding="utf-8")
 
 
 def run_tuning_cli(
@@ -431,78 +217,28 @@ def run_tuning_cli(
     silhouette_sample_size: int = DEFAULT_SILHOUETTE_SAMPLE_SIZE,
     random_state: int = RANDOM_STATE,
 ) -> pd.DataFrame:
-    """Standalone entry point for `python main.py tune --task clustering`."""
-    df = load_h2_cleaned(data_path)
-    X_full, _, _, _ = fit_transform_clustering_data(df)
+    """Entry point for `python main.py tune --task clustering`."""
+    X_full = fit_transform_clustering_data(load_h2_cleaned(data_path))[0]
     results = run_clustering_tuning(
-        X_full,
-        agg_sample_size=agg_sample_size,
-        dbscan_sample_size=dbscan_sample_size,
-        silhouette_sample_size=silhouette_sample_size,
-        random_state=random_state,
-    )
-
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    trials_path = OUTPUTS_DIR / "clustering_search_trials.csv"
-    results["trials_df"].to_csv(trials_path, index=False)
-
-    best_summary = {
-        algo: {
-            "parameters": json.loads(rec["parameters"]),
-            "n_clusters_found": rec["n_clusters_found"],
-            "noise_pct": rec["noise_pct"],
-            "silhouette": None if pd.isna(rec["silhouette"]) else rec["silhouette"],
-            "davies_bouldin": (
-                None if pd.isna(rec["davies_bouldin"]) else rec["davies_bouldin"]
-            ),
-            "calinski_harabasz": (
-                None if pd.isna(rec["calinski_harabasz"]) else rec["calinski_harabasz"]
-            ),
-        }
-        for algo, rec in results["best_records"].items()
-    }
-    best_path = OUTPUTS_DIR / "best_clustering_params.json"
-    best_path.write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
-
-    print(f"\nSaved all search trials to: {trials_path}")
-    print(f"Saved best parameters to:   {best_path}")
-    best_df = pd.DataFrame(results["best_records"].values())[
-        [
-            "algorithm",
-            "parameters",
-            "n_clusters_found",
-            "noise_pct",
-            "silhouette",
-            "davies_bouldin",
-            "calinski_harabasz",
-            "runtime_sec",
-        ]
-    ]
-    print("\nBest tuned configurations per algorithm:")
-    print(best_df.to_string(index=False))
+        X_full, agg_sample_size, dbscan_sample_size, silhouette_sample_size, random_state)
+    save_search_results(results)
+    columns = ["algorithm", "parameters", "n_clusters_found", "min_cluster_pct",
+               "noise_pct", "silhouette", "davies_bouldin", "calinski_harabasz"]
+    print("\nBest tuned configurations:")
+    print(pd.DataFrame(results["best_records"].values())[columns].to_string(index=False))
+    print(f"\nSaved search results to: {OUTPUTS_DIR}")
     return results["trials_df"]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Hyperparameter tuning for City Hotel (H2) clustering"
-    )
+    parser = argparse.ArgumentParser(description="Tune City Hotel clustering")
     parser.add_argument("--data-path", type=str, default=None)
     parser.add_argument("--agg-sample", type=int, default=DEFAULT_AGG_SAMPLE_SIZE)
     parser.add_argument("--dbscan-sample", type=int, default=DEFAULT_DBSCAN_SAMPLE_SIZE)
-    parser.add_argument(
-        "--sil-sample", type=int, default=DEFAULT_SILHOUETTE_SAMPLE_SIZE
-    )
+    parser.add_argument("--sil-sample", type=int, default=DEFAULT_SILHOUETTE_SAMPLE_SIZE)
     parser.add_argument("--seed", type=int, default=RANDOM_STATE)
-    args = parser.parse_args()
-
-    run_tuning_cli(
-        data_path=args.data_path,
-        agg_sample_size=args.agg_sample,
-        dbscan_sample_size=args.dbscan_sample,
-        silhouette_sample_size=args.sil_sample,
-        random_state=args.seed,
-    )
+    a = parser.parse_args()
+    run_tuning_cli(a.data_path, a.agg_sample, a.dbscan_sample, a.sil_sample, a.seed)
 
 
 if __name__ == "__main__":
