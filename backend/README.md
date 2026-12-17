@@ -35,11 +35,11 @@ Open [the dashboard](http://localhost:5173) or [the API documentation](http://lo
 | ADR prediction | `artifacts/adr_best_pipeline.joblib` |
 | Cancellation prediction | `artifacts/classification_best_pipeline.joblib` |
 
-Refresh data rereads the experiment reports. The dataset summary is refreshed when the source file changes. The API loads trusted supervised artifacts once per server process. Restart the backend after adding or replacing an artifact. Use compatible package versions when loading an artifact.
+Refresh data rereads the experiment reports. The dataset summary is refreshed when the source file changes. The API loads supervised artifacts once per server process. Restart the backend after adding or replacing an artifact. The project pins scikit-learn 1.7.2 to match the saved pipelines; use the environment installed from `backend/requirements.txt`.
 
 Predictions call the original task-specific input preparation and fitted pipeline. The cancellation request leaves `DepositType` missing for the pipeline’s fitted imputer because the repository flags its booking-time provenance for verification. Derived totals come from the original preparation helpers.
 
-The current repository checkout contains clustering and classification reports. There are no saved regression reports or fitted supervised artifacts. The API returns HTTP 503 for a valid prediction request while its artifact is unavailable. Validation errors return HTTP 422.
+The repository includes saved regression and classification reports and fitted supervised artifacts. A valid prediction request returns HTTP 503 if its task's artifact is unavailable. Validation errors return HTTP 422.
 
 ## API routes
 

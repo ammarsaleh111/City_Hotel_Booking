@@ -11,6 +11,8 @@ python -m pip install -r requirements.txt
 python main.py preprocess
 ```
 
+Scikit-learn is pinned to 1.7.2 to match the saved regression pipeline. Keep this version when loading saved model artifacts.
+
 The models load `data/raw/H2.csv` through the shared loader. It validates the column count and recognizes the documented header. Shared cleaning normalizes text and missing tokens, converts numeric values and the reservation status date, and preserves duplicate bookings. The supervised splitters keep identical predictor profiles together. Regression excludes invalid ADR and zero-night records. The model pipelines impute, scale, and encode their task-specific predictors within each CV training fold.
 
 ## Run hyperparameter optimization
