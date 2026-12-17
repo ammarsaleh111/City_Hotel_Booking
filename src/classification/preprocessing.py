@@ -9,7 +9,8 @@ from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
+from src.data.feature_engineering import add_features
 from src.data.prepare_data import clean_dataframe
 
 SEED = 382
@@ -29,6 +30,19 @@ CATEGORICAL_FEATURES = [
 ]
 
 FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+LOG_NUMERIC_FEATURES = [
+    "LogLeadTime", "LogPreviousCancellations", "LogPreviousBookings",
+]
+ENHANCED_NUMERIC_FEATURES = [
+    "HasChildren", "HasBabies", "IsFamily", "IsSoloTraveler",
+    "TotalPreviousBookings", "PreviousCancellationRate", *LOG_NUMERIC_FEATURES,
+    "WeekendRatio", "HasAgent", "ArrivalMonthSin", "ArrivalMonthCos",
+]
+FEATURE_VIEW_ADDITIONS = {
+    "baseline": (),
+    "enhanced": tuple(ENHANCED_NUMERIC_FEATURES),
+    "log": tuple(LOG_NUMERIC_FEATURES),
+}
 
 
 @dataclass
@@ -66,7 +80,9 @@ def make_classification_table(raw_df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def build_classification_preprocessor() -> ColumnTransformer:
+def build_classification_preprocessor(
+    additional_numeric_features: tuple[str, ...] = (),
+) -> ColumnTransformer:
     """An UNFITTED, CV-safe transformer for mixed booking-time features."""
     numeric = Pipeline([
         ("imputer", SimpleImputer(strategy="median")),
@@ -78,9 +94,27 @@ def build_classification_preprocessor() -> ColumnTransformer:
         ("encoder", OneHotEncoder(handle_unknown="ignore", min_frequency=0.005)),
     ])
     return ColumnTransformer([
-        ("numeric", numeric, NUMERIC_FEATURES),
+        ("numeric", numeric, NUMERIC_FEATURES + list(additional_numeric_features)),
         ("categorical", categorical, CATEGORICAL_FEATURES),
     ], remainder="drop")
+
+
+def build_classification_pipeline(model, feature_view: str = "baseline") -> Pipeline:
+    """Build the CV-safe classifier with its requested deterministic feature view."""
+    if feature_view not in FEATURE_VIEW_ADDITIONS:
+        raise ValueError(f"Unknown classification feature view: {feature_view}")
+    additional_features = FEATURE_VIEW_ADDITIONS[feature_view]
+    steps = []
+    if feature_view != "baseline":
+        steps.append((
+            "feature_engineering",
+            FunctionTransformer(add_features, validate=False),
+        ))
+    steps.extend([
+        ("preprocessor", build_classification_preprocessor(additional_features)),
+        ("model", model),
+    ])
+    return Pipeline(steps)
 
 
 def predictor_groups(X: pd.DataFrame) -> np.ndarray:

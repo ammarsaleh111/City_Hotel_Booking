@@ -1,4 +1,3 @@
-import json
 import logging
 from pathlib import Path
 
@@ -29,17 +28,6 @@ def read_csv(path: Path) -> list[dict]:
     return table.astype(object).where(table.notna(), None).to_dict("records")
 
 
-def read_manifest(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"), parse_constant=lambda _: None)
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        logger.warning("Unable to read saved metadata %s", path)
-        return {}
-
-
 def report(path: Path, title: str, name_key: str = "model") -> dict | None:
     rows = [row for row in read_csv(path) if row.get(name_key)]
     if not rows:
@@ -47,7 +35,6 @@ def report(path: Path, title: str, name_key: str = "model") -> dict | None:
     return {
         "title": title,
         "source": str(path.relative_to(ROOT)),
-        "metadata": read_manifest(path.with_name("metadata.json")),
         "rows": rows,
     }
 
@@ -70,20 +57,8 @@ def supervised_selection(task: str, reports: list[dict]) -> dict | None:
     if not reports:
         return None
     experiment = reports[0]
-    metadata, rows = experiment["metadata"], experiment["rows"]
-    model, version = metadata.get("selected_model"), metadata.get("selected_version")
+    rows = experiment["rows"]
     metric = PRIMARY_METRICS[task]
-    if model:
-        row = next((row for row in rows if row.get("model") == model and (
-            not version or row.get("version") == version
-        )), None)
-        if row is not None:
-            return {
-                "model": model, "version": row.get("version"),
-                "basis": "Documented selection", "metrics": row,
-                "source": experiment["source"],
-            }
-    # The legacy CSV has scores but no manifest that confirms a final selection.
     ranked = [row for row in rows if isinstance(row.get(metric, row.get(f"{metric}_mean")), (int, float))]
     if not ranked:
         return None

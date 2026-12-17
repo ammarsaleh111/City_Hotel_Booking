@@ -16,7 +16,7 @@ from src.classification.models import build_baseline_models
 from src.classification.preprocessing import (
     SEED,
     ClassificationData,
-    build_classification_preprocessor,
+    build_classification_pipeline,
     prepare_classification_data,
 )
 from src.data.loader import load_data
@@ -40,12 +40,8 @@ SCORING = {
 
 
 
-def build_pipeline(model) -> Pipeline:
-
-    return Pipeline([
-        ("preprocessor", build_classification_preprocessor()),
-        ("model", model),
-    ])
+def build_pipeline(model, feature_view: str = "baseline") -> Pipeline:
+    return build_classification_pipeline(model, feature_view)
 
 
 
@@ -103,7 +99,11 @@ def evaluate_baseline(
 
     print(f"\nEvaluating baseline: {model_name}", flush=True)
 
-    pipeline = build_pipeline(model)
+    feature_views = {
+        "logistic_regression": "log",
+        "random_forest": "enhanced",
+    }
+    pipeline = build_pipeline(model, feature_views.get(model_name, "baseline"))
 
     scores = cross_validate(
         estimator=pipeline,
@@ -174,46 +174,9 @@ def evaluate_baseline(
 
 def save_baseline_results(
     comparison: pd.DataFrame,
-    fold_scores: pd.DataFrame,
-    data: ClassificationData,
-    folds: list,
-    seed: int,
-    cv_folds: int,
 ) -> None:
-
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    comparison.to_csv(
-        OUTPUT_DIR / "baseline_comparison_classification.csv",
-        index=False,
-    )
-
-   
-    validation_fold = np.zeros(len(data.X_train), dtype=int)
-
-    for number, (_, validation_idx) in enumerate(folds, start=1):
-        validation_fold[validation_idx] = number
-
-    train_assignments = pd.DataFrame({
-        "prepared_row": data.X_train.index,
-        "split": "train",
-        "validation_fold": validation_fold,
-    })
-
-    holdout_assignments = pd.DataFrame({
-        "prepared_row": data.X_test.index,
-        "split": "holdout",
-        "validation_fold": pd.NA,
-    })
-
-    assignments = pd.concat(
-        [train_assignments, holdout_assignments],
-        ignore_index=True,
-    )
-
-
-
-
+    comparison.to_csv(OUTPUT_DIR / "baseline_comparison_classification.csv", index=False)
 
 def run(
     cv_folds: int = 3,
@@ -242,11 +205,10 @@ def run(
     models = build_baseline_models(seed)
 
     results = []
-    all_fold_results = []
 
     for model_name, model in models.items():
 
-        summary, fold_results = evaluate_baseline(
+        summary, _ = evaluate_baseline(
             model_name=model_name,
             model=model,
             data=data,
@@ -255,11 +217,8 @@ def run(
         )
 
         results.append(summary)
-        all_fold_results.extend(fold_results)
 
     comparison = pd.DataFrame(results)
-
-    fold_scores = pd.DataFrame(all_fold_results)
 
     comparison = comparison.sort_values(
         by=f"cv_{SELECTION_METRIC}_mean",
@@ -270,14 +229,7 @@ def run(
 
     comparison["best_baseline"] = comparison["rank"].eq(1)
 
-    save_baseline_results(
-        comparison,
-        fold_scores,
-        data,
-        folds,
-        seed,
-        cv_folds,
-    )
+    save_baseline_results(comparison)
 
     print("\n========== BASELINE COMPARISON ==========\n")
 

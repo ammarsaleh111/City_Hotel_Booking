@@ -63,7 +63,7 @@ export function ReportTable({ report, task }: { report: Report; task: Task }) {
     <section className="card table-card">
       <div className="card-heading">
         <h2>{report.title}</h2>
-        <p>{report.source}{report.metadata.cv_folds ? ` · ${report.metadata.cv_folds} CV folds` : ''}</p>
+        <p>{report.source}</p>
       </div>
       <DataTable rows={report.rows} columns={columns} title={report.title} />
     </section>

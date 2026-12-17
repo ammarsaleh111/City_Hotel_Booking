@@ -16,7 +16,10 @@ from sklearn.pipeline import Pipeline
 from xgboost import XGBClassifier
 from catboost import CatBoostClassifier
 
-from src.classification.preprocessing import ClassificationData, build_classification_preprocessor
+from src.classification.preprocessing import (
+    ClassificationData,
+    build_classification_pipeline,
+)
 from src.data.loader import load_data
 from src.tuning.shared import (
     add_tuning_arguments, compare_pipelines, finish_experiment, validate_tuning_options,
@@ -104,12 +107,15 @@ SCORING = {
 def models(seed: int) -> dict:
     return {
         "random_forest": RandomForestClassifier(
-            n_estimators=250, max_depth=30, min_samples_leaf=2,
-            max_features=0.7, class_weight="balanced",
+            # Previous setting: 250 trees, depth 30, leaf size 2, 0.7 features.
+            n_estimators=90, max_depth=16, min_samples_leaf=1,
+            max_features=0.45, class_weight="balanced",
             random_state=seed, n_jobs=1,
         ),
         "xgboost": XGBClassifier(
-            n_estimators=300, max_depth=5, learning_rate=0.05,
+            # Previous setting: 300 trees, depth 5, learning rate 0.05.
+            n_estimators=220, max_depth=9, learning_rate=0.12,
+            min_child_weight=3, reg_lambda=2,
             subsample=0.9, colsample_bytree=0.9,
             objective="binary:logistic", eval_metric="logloss",
             tree_method="hist", random_state=seed, n_jobs=1,
@@ -129,11 +135,36 @@ def models(seed: int) -> dict:
     }
 
 
-def pipeline_for(model) -> Pipeline:
-    return Pipeline([
-        ("preprocessor", build_classification_preprocessor()),
-        ("model", model),
-    ])
+def search_spaces() -> dict[str, dict[str, list]]:
+    return {
+        "random_forest": {
+            "model__n_estimators": [90, 150, 250, 400],
+            "model__max_depth": [None, 12, 16, 20, 30],
+            "model__min_samples_leaf": [1, 2, 4],
+            "model__max_features": [0.45, 0.7, "sqrt"],
+            "model__class_weight": [None, "balanced"],
+        },
+        "xgboost": {
+            "model__n_estimators": [200, 220, 300, 350, 500],
+            "model__max_depth": [3, 5, 7, 9],
+            "model__learning_rate": [0.03, 0.05, 0.1, 0.12],
+            "model__subsample": [0.8, 0.9, 1.0],
+            "model__colsample_bytree": [0.8, 0.9, 1.0],
+            "model__min_child_weight": [1, 3, 5],
+            "model__reg_lambda": [1, 2, 5, 10],
+        },
+        "catboost": {
+            "model__iterations": [200, 300, 500, 700],
+            "model__depth": [4, 5, 6, 7, 8],
+            "model__learning_rate": [0.03, 0.05, 0.1],
+            "model__l2_leaf_reg": [3, 5, 7, 9],
+            "model__random_strength": [0.0, 0.5, 1.0],
+        },
+    }
+
+
+def pipeline_for(model, feature_view: str = "baseline") -> Pipeline:
+    return build_classification_pipeline(model, feature_view)
 
 
 def classification_cv_folds(data: ClassificationData, cv_folds: int, seed: int):
@@ -153,8 +184,9 @@ def tune_classification(data: ClassificationData, cv_folds: int, search_iteratio
 
     pipelines = {}
 
+    feature_views = {"random_forest": "enhanced"}
     for name, model in models(seed).items():
-        pipelines[name] = pipeline_for(model)  
+        pipelines[name] = pipeline_for(model, feature_views.get(name, "baseline"))
 
     report = compare_pipelines(
         pipelines, search_spaces(), {"logistic_regression"}, data.X_train, data.y_train,
@@ -185,16 +217,10 @@ def run(cv_folds: int = 3, search_iterations: int = 12,
     validate_tuning_options(cv_folds, search_iterations, jobs)
     data = prepare_classification_data(load_data(), random_state=seed)
     print(f"Rows: train={len(data.X_train):,}, holdout={len(data.X_test):,}", flush=True)
-    report, folds = tune_classification(data, cv_folds, search_iterations, seed, jobs)
+    report, _ = tune_classification(data, cv_folds, search_iterations, seed, jobs)
     comparison = finish_experiment(
-        report, data, folds, holdout_metrics=holdout_metrics,
+        report, data, holdout_metrics=holdout_metrics,
         evaluate_test=evaluate_test, output_dir=RESULTS_DIR, artifact=ARTIFACT,
-        metadata={
-            "task": "classification", "selection_metric": "maximum stratified grouped CV F1",
-            "cv_folds": cv_folds, "random_seed": seed, "randomized_search_budget": search_iterations,
-            "classification_threshold": 0.5,
-            "positive_label": "canceled",
-        },
     )
     if evaluate_test:
         winner = comparison.iloc[0]

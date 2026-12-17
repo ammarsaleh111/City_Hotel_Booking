@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from importlib.metadata import version
 from pathlib import Path
 
 import joblib
@@ -21,7 +20,6 @@ class SearchReport:
     comparison: pd.DataFrame
     trials: pd.DataFrame
     pipelines: dict[tuple[str, str], Pipeline]
-    search_plans: dict
 
 
 def summarize_cv(scores: dict, scoring: dict) -> dict:
@@ -43,7 +41,7 @@ def compare_pipelines(
     search_iterations, seed, jobs,
 ) -> SearchReport:
     """Compare fixed pipelines and tune only on the same training CV folds."""
-    rows, trials, configured_pipelines, plans = [], [], {}, {}
+    rows, trials, configured_pipelines = [], [], {}
     for name, baseline in pipelines.items():
         print(f"\n=== {name} ===", flush=True)
         space = spaces[name]
@@ -88,11 +86,6 @@ def compare_pipelines(
         if not np.isfinite(scores).any():
             raise ValueError(f"{name} search did not produce any finite CV {selection} scores")
         best = int(np.argmax(np.where(np.isfinite(scores), scores, -np.inf)))
-        plans[name] = {
-            "strategy": strategy, "possible_candidates": combinations,
-            "evaluated_candidates": len(results["params"]), "search_space": space,
-        }
-
         for index, parameters in enumerate(results["params"]):
             summary = summarize_cv({
                 metric: [results[f"split{fold}_test_{metric}"][index]
@@ -129,46 +122,14 @@ def compare_pipelines(
     comparison = comparison.sort_values(
         [metric, "version"], ascending=[ascending, True], kind="stable"
     ).reset_index(drop=True)
-    return SearchReport(comparison, pd.DataFrame(trials), configured_pipelines, plans)
+    return SearchReport(comparison, pd.DataFrame(trials), configured_pipelines)
 
 
-def build_split_assignments(X_train, X_test, folds) -> pd.DataFrame:
-    """Give each prepared row its partition and, for training rows, its validation fold."""
-    cv_fold = np.zeros(len(X_train), dtype=int)
-    for number, (_, validation) in enumerate(folds, start=1):
-        if np.unique(validation).size != len(validation) or np.any(cv_fold[validation]):
-            raise ValueError("A training row belongs to more than one validation fold")
-        cv_fold[validation] = number
-    if not np.all(cv_fold):
-        raise ValueError("Every training row must belong to a validation fold")
-    assignments = pd.DataFrame({
-        "prepared_row": X_train.index.append(X_test.index),
-        "split": ["train"] * len(X_train) + ["holdout"] * len(X_test),
-        "validation_fold": pd.array([*cv_fold, *([pd.NA] * len(X_test))], dtype="Int64"),
-    })
-    if not assignments["prepared_row"].is_unique:
-        raise ValueError("Training and holdout prepared rows must be unique and disjoint")
-    return assignments.sort_values("prepared_row").reset_index(drop=True)
-
-
-def write_report(
-    output_dir: Path, report: SearchReport, X_train, X_test, folds, metadata: dict,
-) -> None:
-    """Save scores, candidate settings, and the split needed to reproduce them."""
-    assignments = build_split_assignments(X_train, X_test, folds)
+def write_report(output_dir: Path, report: SearchReport) -> None:
+    """Save the comparison summary and complete candidate search trail."""
     output_dir.mkdir(parents=True, exist_ok=True)
     report.comparison.to_csv(output_dir / "comparison.csv", index=False)
     report.trials.to_csv(output_dir / "search_trials.csv", index=False)
-    assignments.to_csv(output_dir / "split_assignments.csv", index=False)
-    manifest = {
-        **metadata,
-        "train_rows": len(X_train),
-        "holdout_rows": len(X_test),
-        "features": list(X_train.columns),
-        "searches": report.search_plans,
-        "versions": {name: version(name) for name in ("pandas", "numpy", "scikit-learn", "xgboost")},
-    }
-    (output_dir / "metadata.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
 def add_tuning_arguments(parser, seed: int) -> None:
@@ -195,8 +156,7 @@ def validate_tuning_options(cv_folds: int, search_iterations: int, jobs: int) ->
 
 
 def finish_experiment(
-    report, data, folds, *, holdout_metrics, evaluate_test, output_dir,
-    artifact, metadata,
+    report, data, *, holdout_metrics, evaluate_test, output_dir, artifact,
 ) -> pd.DataFrame:
     """Freeze the CV ranking, then optionally score the holdout for final reporting."""
     comparison = report.comparison
@@ -218,9 +178,6 @@ def finish_experiment(
     else:
         output_dir = output_dir / "tuning"
 
-    write_report(output_dir, report, data.X_train, data.X_test, folds, {
-        **metadata, "selected_model": winner[0], "selected_version": winner[1],
-        "test_evaluated": evaluate_test,
-    })
+    write_report(output_dir, report)
     print(f"Reports saved to {output_dir}", flush=True)
     return comparison

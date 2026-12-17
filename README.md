@@ -38,8 +38,7 @@ CV-only reports are written under `outputs/regression/tuning/` and `outputs/clas
 
 - `comparison.csv` records baseline and tuned metrics, parameter values, fold variability, and runtime. Final reports include holdout metrics and final training time.
 - `search_trials.csv` records every searched configuration, per-fold and aggregate metrics, runtime, and the candidate selected for each model.
-- `split_assignments.csv` gives the train or holdout assignment and validation fold for each prepared task row. Row numbers are zero-based and refer to the task’s data after its deterministic row filters.
-- `metadata.json` records the search spaces, number of candidates evaluated, seed, feature columns, selection rule, package versions, and holdout status. The task modules and CLI arguments define these experiments.
+- The task modules and CLI arguments define the split, search spaces, seed, selection rule, and holdout status.
 - Final classification includes confusion counts for every run and a separate `confusion_matrix.csv` for the selected classifier. Average precision is the reported PR summary.
 
 The current classification feature set includes `DepositType`. Verify that the stored value is available at the original booking point before treating final scores as representative of production. Regression retains positive ADR outliers, so compare MAE with RMSE before interpreting gains.
@@ -64,5 +63,9 @@ The experiment reuses seed 382, the task's original train/holdout split, and the
 
 - Ridge selects the lowest grouped CV MAE and also reports RMSE and R². Its grid searches `alpha`.
 - Logistic Regression selects the highest stratified grouped CV F1 for cancellations and also reports precision, recall, ROC-AUC, and average precision. Its grid searches `C` and `class_weight`.
-- The combined run writes `outputs/pca/comparison.csv`. Each task subdirectory includes its two-row comparison, the complete grid results with per-fold scores and fit times, split assignments, metadata, and the cumulative explained-variance plot. Sampled runs use `outputs/pca/smoke_<rows>/` by default.
-- Component counts and variance retained describe the selected PCA pipeline refitted on the experiment's training partition. The plot shows the full variance curve for that training encoding and marks the threshold and actual retained component count. Holdout rows only appear as split assignments.
+- The combined run writes `outputs/pca/comparison.csv`. Each task subdirectory includes its two-row comparison, complete grid results with per-fold scores and fit times, and the cumulative explained-variance plot. Sampled runs use `outputs/pca/smoke_<rows>/` by default.
+- Component counts and variance retained describe the selected PCA pipeline refitted on the experiment's training partition. The plot shows the full variance curve for that training encoding and marks the threshold and actual retained component count.
+
+## Candidate hyperparameter validation
+
+The candidate summary and detailed candidate metrics/fold scores are in `outputs/candidate_validation_20261215/comparison_summary.csv` and `outputs/candidate_validation_20261215/candidate_metrics.csv`.

@@ -33,12 +33,18 @@ SCORING = {
 def get_models(seed: int = SEED) -> dict[str, object]:
     """Three different model families: linear, bagged trees, boosted trees."""
     return {
-        "ridge": Ridge(alpha=1.0),
+        # Previous baseline: alpha=1.0.
+        "ridge": Ridge(alpha=10.0),
         "random_forest": RandomForestRegressor(
-            n_estimators=150, min_samples_leaf=2, random_state=seed, n_jobs=1
+            # Previous baseline: n_estimators=150, max_depth=None,
+            # min_samples_leaf=2, max_features=1.0.
+            n_estimators=90, max_depth=None, min_samples_leaf=4,
+            max_features=0.45, random_state=seed, n_jobs=1,
         ),
         "xgboost": XGBRegressor(
-            n_estimators=350, learning_rate=0.05, max_depth=6,
+            # Previous baseline: n_estimators=350, max_depth=6, learning_rate=0.05.
+            n_estimators=220, learning_rate=0.12, max_depth=9,
+            min_child_weight=3, reg_lambda=2,
             subsample=0.9, colsample_bytree=0.9,
             objective="reg:squarederror", tree_method="hist",
             random_state=seed, n_jobs=1,
@@ -53,19 +59,19 @@ def get_search_spaces() -> dict[str, dict[str, list]]:
             "model__alpha": [0.01, 0.1, 1.0, 10.0, 100.0],
         },
         "random_forest": {
-            "model__n_estimators": [150, 250, 400],
+            "model__n_estimators": [90, 150, 250, 400],
             "model__max_depth": [None, 12, 20, 30],
             "model__min_samples_leaf": [1, 2, 4],
-            "model__max_features": [0.7, 1.0],
+            "model__max_features": [0.45, 0.7, 1.0],
         },
         "xgboost": {
-            "model__n_estimators": [250, 400, 650],
-            "model__max_depth": [3, 5, 7],
-            "model__learning_rate": [0.03, 0.05, 0.1],
-            "model__subsample": [0.8, 1.0],
-            "model__colsample_bytree": [0.8, 1.0],
-            "model__min_child_weight": [1, 5],
-            "model__reg_lambda": [1, 5, 10],
+            "model__n_estimators": [220, 250, 400, 650],
+            "model__max_depth": [3, 5, 7, 9],
+            "model__learning_rate": [0.03, 0.05, 0.1, 0.12],
+            "model__subsample": [0.8, 0.9, 1.0],
+            "model__colsample_bytree": [0.8, 0.9, 1.0],
+            "model__min_child_weight": [1, 3, 5],
+            "model__reg_lambda": [1, 2, 5, 10],
         },
     }
 
@@ -119,15 +125,10 @@ def run(*, cv_folds: int = 3, search_iterations: int = 12,
     validate_tuning_options(cv_folds, search_iterations, jobs)
     data = prepare_regression_data(load_data(), random_state=seed)
     print(f"Rows: train={len(data.X_train):,}, holdout={len(data.X_test):,}", flush=True)
-    report, folds = tune_regression(data, cv_folds, search_iterations, seed, jobs)
+    report, _ = tune_regression(data, cv_folds, search_iterations, seed, jobs)
     return finish_experiment(
-        report, data, folds, holdout_metrics=test_metrics,
+        report, data, holdout_metrics=test_metrics,
         evaluate_test=evaluate_test, output_dir=RESULTS_DIR, artifact=ARTIFACT,
-        metadata={
-            "task": "regression", "selection_metric": "minimum grouped CV MAE",
-            "cv_folds": cv_folds, "random_seed": seed, "randomized_search_budget": search_iterations,
-            "data_exclusions": data.exclusions,
-        },
     )
 
 

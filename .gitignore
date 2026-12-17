@@ -6,4 +6,4 @@ __pycache__/
 .idea/
 .vscode/
 *.egg-info/
-
+frontend/node_modules/

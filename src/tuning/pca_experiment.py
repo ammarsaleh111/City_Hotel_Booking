@@ -20,6 +20,7 @@ OUTPUT_DIR = ROOT / "outputs" / "pca"
 ACCURACY_OUTPUT_DIR = ROOT / "outputs" / "pca_accuracy"
 SEED = 382
 PCA_THRESHOLDS = [0.80, 0.90, 0.95]
+CLASSIFICATION_PCA_THRESHOLDS = [*PCA_THRESHOLDS, 0.99]
 LOGISTIC_GRID = {
     "model__C": [0.01, 0.1, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0],
     "model__class_weight": [None, "balanced"],
@@ -144,6 +145,10 @@ def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=N
             "reduce__n_components": [0.95, 0.97, 0.99, 0.999],
             "reduce__whiten": [False, True],
         }
+    elif pca_grid is None:
+        pca_grid = {
+            "reduce__n_components": CLASSIFICATION_PCA_THRESHOLDS,
+        }
     return run_pca_experiment(
         task="classification", model_name="logistic_regression",
         pipeline=build_original_classifier(seed), model_grid=model_grid,
@@ -166,7 +171,7 @@ def run_pca_experiment(
     pca = build_pca_pipeline(original)
     reduction_grid = pca_grid if pca_grid is not None else {"reduce__n_components": PCA_THRESHOLDS}
     grids = {"original": model_grid, "pca": {**model_grid, **reduction_grid}}
-    rows, trials, fitted, plans = [], [], {}, {}
+    rows, trials, fitted = [], [], {}
 
     for representation, estimator in (("original", original), ("pca", pca)):
         print(f"{task}: searching {representation} on {len(X_train):,} training rows", flush=True)
@@ -180,11 +185,6 @@ def run_pca_experiment(
         results = search.cv_results_
         best = search.best_estimator_
         fitted[(model_name, representation)] = best
-        plans[representation] = {
-            "strategy": "grid", "search_space": grids[representation],
-            "evaluated_candidates": len(results["params"]),
-        }
-
         for index, params in enumerate(results["params"]):
             summary = summarize_cv({
                 metric: [results[f"split{fold}_test_{metric}"][index]
@@ -218,13 +218,8 @@ def run_pca_experiment(
     )
     comparison["selected_for_task"] = comparison.index == winner
     task_dir = output_dir / task
-    report = SearchReport(comparison, pd.DataFrame(trials), fitted, plans)
-    write_report(task_dir, report, X_train, data.X_test, folds, {
-        "task": task, "model": model_name, "selection_metric": selection,
-        "selected_representation": comparison.loc[winner, "representation"],
-        "seed": seed, "cv_folds": len(folds), "sample_rows_requested": sample_rows,
-        "test_evaluated": False, "encoded_matrix": "dense",
-    })
+    report = SearchReport(comparison, pd.DataFrame(trials), fitted)
+    write_report(task_dir, report)
     save_variance_plot(task_dir, task, fitted[(model_name, "pca")], X_train)
     print(f"Reports saved to {task_dir}", flush=True)
     return comparison

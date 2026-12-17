@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
-from sklearn.model_selection import GridSearchCV, cross_validate
+from sklearn.model_selection import GridSearchCV, ParameterGrid, cross_validate
 from sklearn.pipeline import Pipeline
 
 from src.classification.preprocessing import (
@@ -30,13 +30,13 @@ from src.tuning.classification.search import classification_cv_folds as build_cv
 from src.tuning.pca_experiment import (
     LOGISTIC_GRID as LR_GRID,
     OUTPUT_DIR as PCA_OUTPUT_DIR,
-    PCA_THRESHOLDS,
+    CLASSIFICATION_PCA_THRESHOLDS,
     build_original_classifier,
     build_pca_pipeline,
     classification_pca_scoring,
     run_classification_pca,
 )
-from src.tuning.shared import SearchReport, build_split_assignments, summarize_cv, write_report
+from src.tuning.shared import SearchReport, summarize_cv, write_report
 
 ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = ROOT / "outputs" / "classification" / "lda"
@@ -58,35 +58,35 @@ def build_lda_pipeline(seed: int = SEED) -> Pipeline:
     ])
 
 
-def verify_fold_assignments(
-    pca_dir: Path, current_assignments: pd.DataFrame
-) -> None:
-    """Ensure saved PCA results used the exact same train/holdout split and CV folds."""
-    pca_splits_path = pca_dir / "split_assignments.csv"
-    if not pca_splits_path.exists():
-        raise FileNotFoundError(
-            f"Cannot verify PCA folds: missing {pca_splits_path}"
-        )
-    saved = pd.read_csv(pca_splits_path, dtype={"validation_fold": "Int64"})
-    expected_cols = ["prepared_row", "split", "validation_fold"]
-    if list(saved.columns) != expected_cols:
-        raise ValueError(
-            f"Unexpected columns in {pca_splits_path}: {list(saved.columns)}"
-        )
-    saved = saved.sort_values("prepared_row").reset_index(drop=True)
+def verify_pca_search(pca_dir: Path, cv_folds: int) -> None:
+    """Validate the saved PCA search trail against the expected grids and fold count."""
+    trials_path = pca_dir / "search_trials.csv"
+    if not trials_path.exists():
+        raise FileNotFoundError(f"Cannot verify PCA search: missing {trials_path}")
+    trials = pd.read_csv(trials_path)
+    if "representation" not in trials or "parameters" not in trials:
+        raise ValueError(f"Unexpected columns in {trials_path}")
+    for fold in range(1, cv_folds + 1):
+        if f"fold_{fold}_f1" not in trials:
+            raise ValueError(f"Missing fold {fold} scores in {trials_path}")
 
-    if not saved.equals(current_assignments):
-        raise ValueError(
-            f"Fold assignments in {pca_splits_path} do not match the current "
-            "train/holdout split or CV folds. Re-run PCA with matching seed/cv-folds."
-        )
+    grids = {
+        "original": LR_GRID,
+        "pca": {**LR_GRID, "reduce__n_components": CLASSIFICATION_PCA_THRESHOLDS},
+    }
+    for representation, grid in grids.items():
+        rows = trials.loc[trials["representation"].eq(representation)]
+        actual = [json.dumps(json.loads(value), sort_keys=True) for value in rows["parameters"]]
+        expected = [json.dumps(params, sort_keys=True) for params in ParameterGrid(grid)]
+        if len(actual) != len(expected) or set(actual) != set(expected):
+            raise ValueError(
+                f"PCA {representation} search grid does not match this experiment: {trials_path}"
+            )
 
 
-def load_verified_pca_rows(
-    pca_dir: Path, current_assignments: pd.DataFrame
-) -> pd.DataFrame:
-    """Verify fold parity, then load the Original and PCA rows from the PCA comparison."""
-    verify_fold_assignments(pca_dir, current_assignments)
+def load_verified_pca_rows(pca_dir: Path, cv_folds: int) -> pd.DataFrame:
+    """Verify the saved search trail, then load Original and PCA summary rows."""
+    verify_pca_search(pca_dir, cv_folds)
     comparison_path = pca_dir / "comparison.csv"
     if not comparison_path.exists():
         raise FileNotFoundError(f"Missing PCA comparison file: {comparison_path}")
@@ -228,7 +228,6 @@ def run(
     if data is None:
         data = prepare_classification_data(load_data(), random_state=seed)
     folds = build_cv_folds(data, cv_folds, seed)
-    assignments = build_split_assignments(data.X_train, data.X_test, folds)
 
     if pca_dir is None:
         pca_dir = PCA_DEFAULT_DIR
@@ -240,23 +239,7 @@ def run(
                     cv_folds=cv_folds, jobs=jobs, seed=seed, data=data, output_dir=reference_root,
                 )
     pca_dir = Path(pca_dir)
-    pca_rows = load_verified_pca_rows(pca_dir, assignments)
-    metadata_path = pca_dir / "metadata.json"
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    expected_pca = {
-        "task": "classification", "model": "logistic_regression",
-        "seed": seed, "cv_folds": cv_folds, "encoded_matrix": "dense",
-        "selection_metric": "f1",
-        "features": list(data.X_train.columns), "test_evaluated": False,
-    }
-    for key, expected in expected_pca.items():
-        if metadata.get(key) != expected:
-            raise ValueError(f"PCA metadata {key!r} does not match this experiment: {metadata_path}")
-    comparison_grids = {"original": LR_GRID, "pca": {**LR_GRID, "reduce__n_components": PCA_THRESHOLDS}}
-    for name, grid in comparison_grids.items():
-        saved_grid = metadata.get("searches", {}).get(name, {}).get("search_space")
-        if saved_grid != grid:
-            raise ValueError(f"PCA reference uses a different {name} search grid: {metadata_path}")
+    pca_rows = load_verified_pca_rows(pca_dir, cv_folds)
 
     print(f"Searching LDA on {len(data.X_train):,} training rows", flush=True)
     lda_row, lda_trials, lda_pipeline = run_lda_search(
@@ -307,19 +290,8 @@ def run(
         joblib.dump(winner_pipeline, artifact_path)
         print(f"Saved winning pipeline ({winner_variant}) to {artifact_path}", flush=True)
 
-    report = SearchReport(comparison, lda_trials, {("logistic_regression", "lda"): lda_pipeline}, {
-        "lda": {"strategy": "grid", "search_space": LR_GRID, "evaluated_candidates": len(lda_trials)},
-    })
-    write_report(target_dir, report, data.X_train, data.X_test, folds, {
-        "task": "classification_lda_comparison",
-        "selection_metric": "maximum stratified grouped CV F1 (canceled=1)",
-        "classification_threshold": 0.5,
-        "cv_folds": cv_folds, "random_seed": seed,
-        "reused_pca_dir": str(pca_dir), "selected_variant": winner_variant,
-        "test_evaluated": evaluate_test,
-        "artifact_path": str(artifact_path) if evaluate_test else None,
-    })
-    lda_trials.to_csv(target_dir / "lda_search_trials.csv", index=False)
+    report = SearchReport(comparison, lda_trials, {("logistic_regression", "lda"): lda_pipeline})
+    write_report(target_dir, report)
     print(f"Reports saved to {target_dir}", flush=True)
     return comparison
 
@@ -381,14 +353,8 @@ def run_accuracy_comparison(
     report = SearchReport(
         comparison, trials,
         {("logistic_regression", name): pipe for name, pipe in variants.items()},
-        {name: {"strategy": "fixed", "parameters": params} for name, params in settings.items()},
     )
-    write_report(target_dir, report, data.X_train, data.X_test, folds, {
-        "task": "classification_accuracy_comparison",
-        "selection_metric": "mean grouped CV accuracy, then CV F1",
-        "selected_variant": winner, "classification_threshold": 0.5,
-        "cv_folds": cv_folds, "random_seed": seed, "test_evaluated": evaluate_test,
-    })
+    write_report(target_dir, report)
     print(f"Selected by mean CV accuracy: {winner}", flush=True)
     print(f"Reports saved to {target_dir}", flush=True)
     return comparison

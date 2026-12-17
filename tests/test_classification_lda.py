@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.model_selection import KFold
 from sklearn.pipeline import Pipeline
 
@@ -18,6 +18,7 @@ from src.classification.preprocessing import (
     CATEGORICAL_FEATURES,
     NUMERIC_FEATURES,
     ClassificationData,
+    build_classification_pipeline,
     build_classification_preprocessor,
     predictor_groups,
 )
@@ -26,7 +27,7 @@ from src.tuning.classification.lda import (
     run,
 )
 from src.tuning.pca_experiment import run_classification_pca
-from src.tuning.shared import build_split_assignments, compare_pipelines, write_report
+from src.tuning.shared import compare_pipelines, write_report
 
 
 def make_synthetic_classification_data(n_rows: int = 120, seed: int = 382) -> ClassificationData:
@@ -60,6 +61,18 @@ def write_pca_reference(root: Path, data: ClassificationData) -> Path:
 
 
 class TestClassificationLDA(unittest.TestCase):
+    def test_engineered_feature_views_fit_and_predict(self) -> None:
+        data = make_synthetic_classification_data()
+        data.X_train["ArrivalDateMonth"] = "January"
+        data.X_test["ArrivalDateMonth"] = "January"
+        for feature_view in ("enhanced", "log"):
+            pipeline = build_classification_pipeline(
+                LogisticRegression(max_iter=1000),
+                feature_view=feature_view,
+            )
+            pipeline.fit(data.X_train, data.y_train)
+            self.assertEqual(len(pipeline.predict(data.X_test)), len(data.X_test))
+
     def test_tuning_final_eval_and_pipeline_reload(self) -> None:
         data = make_synthetic_classification_data()
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,15 +97,14 @@ class TestClassificationLDA(unittest.TestCase):
             self.assertFalse(artifact.exists())
             tuning_dir = out_dir / "tuning"
             trials = pd.read_csv(tuning_dir / "search_trials.csv")
-            self.assertEqual(len(trials), 10)
+            self.assertEqual(len(trials), 18)
             self.assertEqual(set(trials["output_features"]), {1})
             self.assertIn("fold_3_average_precision", trials)
             self.assertEqual(trials["selected_for_representation"].sum(), 1)
-            self.assertTrue((tuning_dir / "lda_search_trials.csv").exists())
-            pd.testing.assert_frame_equal(
-                pd.read_csv(tuning_dir / "split_assignments.csv"),
-                pd.read_csv(pca_dir / "split_assignments.csv"),
-            )
+            self.assertTrue((pca_dir / "search_trials.csv").exists())
+            self.assertFalse((tuning_dir / "split_assignments.csv").exists())
+            self.assertFalse((tuning_dir / "metadata.json").exists())
+            self.assertFalse((tuning_dir / "lda_search_trials.csv").exists())
             pca_row = tuning_cmp.loc[tuning_cmp["variant"].eq("PCA")].iloc[0]
             rebuilt = build_variant_pipeline("PCA", pca_row["parameters"], seed=382)
             self.assertEqual(rebuilt.named_steps["reduce"].svd_solver, "full")
@@ -120,16 +132,15 @@ class TestClassificationLDA(unittest.TestCase):
             self.assertEqual(len(preds), len(data.X_test))
             self.assertEqual(probs.shape, (len(data.X_test), 2))
 
-    def test_rejects_mismatched_pca_folds(self) -> None:
+    def test_rejects_mismatched_pca_search_grid(self) -> None:
         data = make_synthetic_classification_data()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pca_dir = write_pca_reference(root / "pca", data)
-            # Corrupt one validation fold in saved PCA assignments.
-            splits = pd.read_csv(pca_dir / "split_assignments.csv")
-            train_idx = splits.index[splits["split"] == "train"][0]
-            splits.loc[train_idx, "validation_fold"] = 99
-            splits.to_csv(pca_dir / "split_assignments.csv", index=False)
+            trials_path = pca_dir / "search_trials.csv"
+            trials = pd.read_csv(trials_path)
+            trials.loc[0, "parameters"] = '{"model__C": 777}'
+            trials.to_csv(trials_path, index=False)
 
             with self.assertRaises(ValueError):
                 run(
@@ -144,9 +155,9 @@ class TestClassificationLDA(unittest.TestCase):
 
 
 class TestSharedExperimentReports(unittest.TestCase):
-    def test_reports_regression_grid_candidates_and_split_metadata(self) -> None:
+    def test_reports_only_comparison_and_search_trail(self) -> None:
         X = pd.DataFrame({"booking_feature": np.arange(30, dtype=float)})
-        X_train, X_test = X.iloc[:24], X.iloc[24:]
+        X_train = X.iloc[:24]
         y_train = 2 * X_train["booking_feature"] + 1
         folds = list(KFold(n_splits=3).split(X_train))
         report = compare_pipelines(
@@ -162,23 +173,13 @@ class TestSharedExperimentReports(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            write_report(path, report, X_train, X_test, folds, {"test_evaluated": False})
+            write_report(path, report)
             self.assertEqual(len(pd.read_csv(path / "comparison.csv")), 4)
             self.assertEqual(len(pd.read_csv(path / "search_trials.csv")), 3)
-            assignments = pd.read_csv(path / "split_assignments.csv")
-            self.assertEqual(set(assignments.loc[assignments["split"].eq("train"), "validation_fold"]), {1, 2, 3})
-            self.assertTrue(assignments.loc[assignments["split"].eq("holdout"), "validation_fold"].isna().all())
-            manifest = json.loads((path / "metadata.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["features"], ["booking_feature"])
-            self.assertFalse(manifest["test_evaluated"])
-
-    def test_rejects_duplicate_or_missing_validation_membership(self) -> None:
-        X = pd.DataFrame({"booking_feature": np.arange(5)})
-        X_train, X_test = X.iloc[:4], X.iloc[4:]
-        with self.assertRaisesRegex(ValueError, "more than one"):
-            build_split_assignments(X_train, X_test, [(None, [0, 1]), (None, [1, 2, 3])])
-        with self.assertRaisesRegex(ValueError, "Every training row"):
-            build_split_assignments(X_train, X_test, [(None, [0, 1]), (None, [2])])
+            self.assertEqual(
+                {file.name for file in path.iterdir()},
+                {"comparison.csv", "search_trials.csv"},
+            )
 
 
 if __name__ == "__main__":

@@ -30,12 +30,12 @@ Open [the dashboard](http://localhost:5173) or [the API documentation](http://lo
 | Dashboard data | Existing source |
 | --- | --- |
 | Dataset totals and historical cancellation share | `data/raw/H2.csv` via the project loader. Feature count excludes the two targets `ADR` and `IsCanceled`. |
-| Regression and classification comparisons | `outputs/<task>/comparison.csv` and `outputs/<task>/tuning/comparison.csv`, plus neighboring `metadata.json` when present. Current classification files use the legacy names `tuning/comparison_classification.csv`, `baseline/baseline_comparison_classification.csv`, and `tuning/search_trials_searchtrials.csv`. |
+| Regression and classification comparisons | `outputs/<task>/comparison.csv` and `outputs/<task>/tuning/comparison.csv`. Current classification files use the legacy names `tuning/comparison_classification.csv`, `baseline/baseline_comparison_classification.csv`, and `tuning/search_trials_searchtrials.csv`. |
 | Clustering comparisons, search trials, profiles, and plots | Saved CSV and PNG files in `outputs/clustering/`. K-Means supplies the project’s saved booking profiles. |
 | ADR prediction | `artifacts/adr_best_pipeline.joblib` |
 | Cancellation prediction | `artifacts/classification_best_pipeline.joblib` |
 
-Refresh data rereads the experiment reports. The dataset summary is refreshed when the source file changes. The API loads trusted supervised artifacts once per server process. Restart the backend after adding or replacing an artifact. Use the package versions recorded by the originating experiment when loading an artifact.
+Refresh data rereads the experiment reports. The dataset summary is refreshed when the source file changes. The API loads trusted supervised artifacts once per server process. Restart the backend after adding or replacing an artifact. Use compatible package versions when loading an artifact.
 
 Predictions call the original task-specific input preparation and fitted pipeline. The cancellation request leaves `DepositType` missing for the pipeline’s fitted imputer because the repository flags its booking-time provenance for verification. Derived totals come from the original preparation helpers.
 

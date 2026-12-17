@@ -41,8 +41,10 @@ MAX_NOISE_PCT = 20.0
 KMEANS_K_RANGE = (3, 6)
 
 KMEANS_BASELINE_PARAMS = {"n_clusters": 3, "init": "k-means++", "n_init": 10}
-AGGLOMERATIVE_BASELINE_PARAMS = {"n_clusters": 3, "linkage": "ward"}
-DBSCAN_BASELINE_PARAMS = {"eps": 1.5, "min_samples": 10}
+# Previous baseline: {"n_clusters": 3, "linkage": "ward"}
+AGGLOMERATIVE_BASELINE_PARAMS = {"n_clusters": 2, "linkage": "ward"}
+# Previous baseline: {"eps": 1.5, "min_samples": 10}
+DBSCAN_BASELINE_PARAMS = {"eps": 2.5, "min_samples": 50}
 
 KMEANS_K_GRID = [2, 3, 4, 5, 6, 7, 8]
 AGGLOMERATIVE_K_GRID = [2, 3, 4, 5, 6]

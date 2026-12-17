@@ -15,7 +15,6 @@ export interface Selection {
 export interface Report {
   title: string;
   source: string;
-  metadata: { cv_folds?: number; selection_metric?: string };
   rows: Row[];
 }
 
