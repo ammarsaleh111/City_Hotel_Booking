@@ -1,7 +1,7 @@
 algorithm,stage,parameters,n_samples_fitted,n_clusters_found,min_cluster_pct,noise_pct,silhouette,davies_bouldin,calinski_harabasz,inertia,runtime_sec
-kmeans,baseline,"{""init"": ""k-means++"", ""n_clusters"": 3, ""n_init"": 10}",79330,3,6.81,0.0,0.2249,1.5852,17131.11,350986.6,1.415
-kmeans,tuned,"{""init"": ""k-means++"", ""n_clusters"": 3, ""n_init"": 10}",79330,3,6.81,0.0,0.2249,1.5852,17131.11,350986.6,1.469
-agglomerative,baseline,"{""linkage"": ""ward"", ""n_clusters"": 3}",5000,3,6.5,0.0,0.2208,1.577,1007.61,,0.685
-agglomerative,tuned,"{""linkage"": ""ward"", ""n_clusters"": 2}",5000,2,6.5,0.0,0.4066,1.099,922.53,,0.707
-dbscan,baseline,"{""eps"": 1.5, ""min_samples"": 10}",10000,6,0.21,1.2,0.2169,1.5188,1071.94,,1.175
-dbscan,tuned,"{""eps"": 2.5, ""min_samples"": 50}",10000,2,6.5,0.26,0.406,1.085,1874.87,,1.85
+kmeans,baseline,"{""init"": ""k-means++"", ""n_clusters"": 3, ""n_init"": 10}",79330,3,6.81,0.0,0.281,1.3979,22668.43,269326.66,1.253
+kmeans,tuned,"{""init"": ""k-means++"", ""n_clusters"": 5, ""n_init"": 10}",79330,5,6.81,0.0,0.2819,1.2479,23809.81,192332.74,1.291
+agglomerative,baseline,"{""linkage"": ""ward"", ""n_clusters"": 3}",5000,3,6.5,0.0,0.268,1.4674,1336.86,,0.684
+agglomerative,tuned,"{""linkage"": ""ward"", ""n_clusters"": 2}",5000,2,6.5,0.0,0.4489,0.9754,1135.16,,0.657
+dbscan,baseline,"{""eps"": 1.5, ""min_samples"": 10}",10000,5,0.69,0.34,0.262,1.5826,1642.35,,1.265
+dbscan,tuned,"{""eps"": 2.5, ""min_samples"": 10}",10000,2,6.61,0.0,0.4491,0.9777,2300.53,,2.101

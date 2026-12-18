@@ -2,8 +2,8 @@
 
 Selection rule (applied to every algorithm): among configurations where every
 cluster holds at least MIN_CLUSTER_PCT of points, noise is at most
-MAX_NOISE_PCT and the cluster count is in range, take the highest Silhouette,
-then the lowest Davies-Bouldin, then the highest Calinski-Harabasz.
+MAX_NOISE_PCT and the cluster count is in range, rank the candidates on Silhouette, Davies-Bouldin and Calinski-Harabasz and
+take the lowest rank-sum (ties go to the higher Silhouette).
 K-Means additionally requires 3-6 clusters so the segments are usable.
 """
 from __future__ import annotations
@@ -41,10 +41,8 @@ MAX_NOISE_PCT = 20.0
 KMEANS_K_RANGE = (3, 6)
 
 KMEANS_BASELINE_PARAMS = {"n_clusters": 3, "init": "k-means++", "n_init": 10}
-# Previous baseline: {"n_clusters": 3, "linkage": "ward"}
-AGGLOMERATIVE_BASELINE_PARAMS = {"n_clusters": 2, "linkage": "ward"}
-# Previous baseline: {"eps": 1.5, "min_samples": 10}
-DBSCAN_BASELINE_PARAMS = {"eps": 2.5, "min_samples": 50}
+AGGLOMERATIVE_BASELINE_PARAMS = {"n_clusters": 3, "linkage": "ward"}
+DBSCAN_BASELINE_PARAMS = {"eps": 1.5, "min_samples": 10}
 
 KMEANS_K_GRID = [2, 3, 4, 5, 6, 7, 8]
 AGGLOMERATIVE_K_GRID = [2, 3, 4, 5, 6]
@@ -133,6 +131,12 @@ def evaluate_dbscan(X, params, silhouette_sample_size=DEFAULT_SILHOUETTE_SAMPLE_
     return _fit_and_score("dbscan", model, X, params, silhouette_sample_size, random_state)
 
 
+def _ranks(values: list[float], higher_is_better: bool) -> list[int]:
+    """1 = best. Ties share the better rank."""
+    order = sorted(values, reverse=higher_is_better)
+    return [order.index(v) + 1 for v in values]
+
+
 def select_best_record(records: list[dict[str, Any]], min_k: int = 2,
                        max_k: int = 10) -> dict[str, Any]:
     """Apply the selection rule described in the module docstring."""
@@ -148,8 +152,14 @@ def select_best_record(records: list[dict[str, Any]], min_k: int = 2,
     if not eligible:
         print(f"[Warning] No {records[0]['algorithm']} trial met the size/noise rule; "
               "using the best silhouette. Inspect these clusters before reporting them.")
-    best = max(eligible or valid, key=lambda r: (
-        r["silhouette"], -r["davies_bouldin"], r["calinski_harabasz"]))
+    pool = eligible or valid
+    # Rank every candidate on all three internal metrics; lowest rank-sum wins.
+    sil = _ranks([r["silhouette"] for r in pool], higher_is_better=True)
+    dbi = _ranks([r["davies_bouldin"] for r in pool], higher_is_better=False)
+    chi = _ranks([r["calinski_harabasz"] for r in pool], higher_is_better=True)
+    totals = [a + b + c for a, b, c in zip(sil, dbi, chi)]
+    best = min(zip(totals, [-r["silhouette"] for r in pool], range(len(pool))))
+    best = pool[best[2]]
     best["met_selection_rule"] = bool(eligible)
     return best
 
