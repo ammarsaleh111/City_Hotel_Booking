@@ -45,8 +45,7 @@ MODEL_NUMERIC: list[str] = [
 ]
 MODEL_CATEGORICAL: list[str] = ["MarketSegment", "DepositType", "CustomerType"]
 ENGINEERED_NUMERIC: list[str] = [
-    "LogLeadTime", "WeekendNights", "WeekNights", "Adults", "HasKids",
-    "SpecialRequests",
+    "LogLeadTime", "LogTotalNights", "Adults", "HasKids", "SpecialRequests",
 ]
 CATEGORICAL_WEIGHT = 0.5      # stops one-hot columns outweighing numeric behaviour
 RARE_CATEGORY_SHARE = 0.02    # rarer levels are grouped together
@@ -122,12 +121,12 @@ make_clustering_table = extract_clustering_features
 
 
 def engineer_numeric(X: pd.DataFrame) -> np.ndarray:
-    """Log lead time, cap long tails and merge children/babies into one flag."""
+    """Log lead time, merge weekend+week nights into one stay length, cap tails."""
     kids = (X["Children"].fillna(0) + X["Babies"].fillna(0)) > 0
+    nights = (X["StaysInWeekendNights"].fillna(0) + X["StaysInWeekNights"].fillna(0)).clip(1, 14)
     return np.column_stack([
         np.log1p(X["LeadTime"].clip(lower=0)),
-        X["StaysInWeekendNights"].clip(upper=4),
-        X["StaysInWeekNights"].clip(upper=10),
+        np.log1p(nights),
         X["Adults"].clip(1, 3),
         kids.astype(float),
         X["TotalOfSpecialRequests"].clip(upper=3),
