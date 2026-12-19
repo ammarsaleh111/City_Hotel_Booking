@@ -21,6 +21,10 @@ ARTIFACTS = {
     "regression": "adr_best_pipeline.joblib",
     "classification": "classification_best_pipeline.joblib",
 }
+PCA_ARTIFACTS = {
+    "regression": "adr_pca_pipeline.joblib",
+    "classification": "classification_pca_pipeline.joblib",
+}
 SCHEMAS = {"regression": Booking, "classification": ClassificationBooking}
 FEATURES = {"regression": REGRESSION_FEATURES, "classification": CLASSIFICATION_FEATURES}
 MODEL_NAMES = {
@@ -63,6 +67,13 @@ def load_pipelines() -> dict[str, SavedPipeline]:
     return {task: load_pipeline(task, filename) for task, filename in ARTIFACTS.items()}
 
 
+def load_pca_pipelines() -> dict[str, SavedPipeline]:
+    return {
+        task: load_pca_pipeline(task, filename)
+        for task, filename in PCA_ARTIFACTS.items()
+    }
+
+
 def load_pipeline(task: str, filename: str) -> SavedPipeline:
     relative_path = f"artifacts/{filename}"
     path = ROOT / relative_path
@@ -78,6 +89,38 @@ def load_pipeline(task: str, filename: str) -> SavedPipeline:
         return SavedPipeline(relative_path, message=f"Missing fitted model artifact {relative_path}.")
     except Exception:
         logger.exception("Unable to load trusted pipeline %s", path)
+        return SavedPipeline(
+            relative_path,
+            message=f"Unable to load {relative_path}. Check the fitted pipeline and its package versions.",
+        )
+
+
+def load_pca_pipeline(task: str, filename: str) -> SavedPipeline:
+    relative_path = f"artifacts/{filename}"
+    path = ROOT / relative_path
+    try:
+        pipeline = joblib.load(path)
+        check_is_fitted(pipeline)
+        required_steps = {"preprocessor", "reduce", "model"}
+        if not required_steps.issubset(pipeline.named_steps):
+            return SavedPipeline(
+                relative_path,
+                message=f"{relative_path} must contain fitted preprocessing, PCA, and model steps.",
+            )
+        for step_name in required_steps:
+            check_is_fitted(pipeline.named_steps[step_name])
+        columns = list(pipeline.feature_names_in_)
+        if len(columns) != len(FEATURES[task]) or set(columns) != set(FEATURES[task]):
+            return SavedPipeline(
+                relative_path,
+                message=f"{relative_path} has unexpected input features.",
+            )
+        estimator = type(pipeline.named_steps["model"]).__name__
+        return SavedPipeline(relative_path, pipeline, MODEL_NAMES.get(estimator, estimator))
+    except FileNotFoundError:
+        return SavedPipeline(relative_path, message=f"Missing fitted model artifact {relative_path}.")
+    except Exception:
+        logger.exception("Unable to load trusted PCA pipeline %s", path)
         return SavedPipeline(
             relative_path,
             message=f"Unable to load {relative_path}. Check the fitted pipeline and its package versions.",

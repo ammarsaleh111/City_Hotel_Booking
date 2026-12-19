@@ -106,14 +106,16 @@ SCORING = {
 
 def models(seed: int) -> dict:
     return {
+        "logistic_regression": LogisticRegression(
+            max_iter=1500,
+            random_state=seed,
+        ),
         "random_forest": RandomForestClassifier(
-            # Previous setting: 250 trees, depth 30, leaf size 2, 0.7 features.
             n_estimators=90, max_depth=16, min_samples_leaf=1,
             max_features=0.45, class_weight="balanced",
             random_state=seed, n_jobs=1,
         ),
         "xgboost": XGBClassifier(
-            # Previous setting: 300 trees, depth 5, learning rate 0.05.
             n_estimators=220, max_depth=9, learning_rate=0.12,
             min_child_weight=3, reg_lambda=2,
             subsample=0.9, colsample_bytree=0.9,
@@ -137,6 +139,10 @@ def models(seed: int) -> dict:
 
 def search_spaces() -> dict[str, dict[str, list]]:
     return {
+         "logistic_regression": {
+            "model__C": [0.01, 0.1, 1.0, 10.0, 100.0],
+            "model__class_weight": [None, "balanced"],
+        },
         "random_forest": {
             "model__n_estimators": [90, 150, 250, 400],
             "model__max_depth": [None, 12, 16, 20, 30],
@@ -184,7 +190,10 @@ def tune_classification(data: ClassificationData, cv_folds: int, search_iteratio
 
     pipelines = {}
 
-    feature_views = {"random_forest": "enhanced"}
+    feature_views = {
+        "logistic_regression": "log",
+        "random_forest": "enhanced",
+    }
     for name, model in models(seed).items():
         pipelines[name] = pipeline_for(model, feature_views.get(name, "baseline"))
 

@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
@@ -18,6 +19,10 @@ from src.tuning.shared import SearchReport, summarize_cv, write_report
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = ROOT / "outputs" / "pca"
 ACCURACY_OUTPUT_DIR = ROOT / "outputs" / "pca_accuracy"
+PCA_ARTIFACTS = {
+    "classification": ROOT / "artifacts" / "classification_pca_pipeline.joblib",
+    "regression": ROOT / "artifacts" / "adr_pca_pipeline.joblib",
+}
 SEED = 382
 PCA_THRESHOLDS = [0.80, 0.90, 0.95]
 CLASSIFICATION_PCA_THRESHOLDS = [*PCA_THRESHOLDS, 0.99]
@@ -108,7 +113,7 @@ def build_pca_pipeline(original: Pipeline) -> Pipeline:
 
 
 def classification_pca_scoring() -> dict:
-    from src.tuning.classification.search import SCORING
+    from src.classification.classification import SCORING
 
     metrics = {name: SCORING[name] for name in ("f1", "precision", "recall", "roc_auc")}
     return {**metrics, "average_precision": SCORING["pr_auc"]}
@@ -125,11 +130,11 @@ def build_original_classifier(seed: int = SEED) -> Pipeline:
 
 
 def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=None,
-                           seed=SEED, data=None, accuracy=False):
+                           seed=SEED, data=None, accuracy=False, save_artifact=False):
     """Run the linear experiment independently of the production tree-model registry."""
     from src.classification.preprocessing import prepare_classification_data
+    from src.classification.classification import build_cv_folds
     from src.data.loader import load_data
-    from src.tuning.classification.search import classification_cv_folds
 
     if data is None:
         data = prepare_classification_data(load_data(), random_state=seed)
@@ -152,18 +157,21 @@ def run_classification_pca(*, cv_folds=3, jobs=1, sample_rows=None, output_dir=N
     return run_pca_experiment(
         task="classification", model_name="logistic_regression",
         pipeline=build_original_classifier(seed), model_grid=model_grid,
-        data=data, folds=classification_cv_folds(data, cv_folds, seed),
+        data=data, folds=build_cv_folds(data, cv_folds, seed),
         scoring=scoring, selection="accuracy" if accuracy else "f1",
         output_dir=output_dir, jobs=jobs, sample_rows=sample_rows, seed=seed,
-        pca_grid=pca_grid,
+        pca_grid=pca_grid, save_artifact=save_artifact,
     )
 
 
 def run_pca_experiment(
     *, task, model_name, pipeline, model_grid, data, folds, scoring, selection,
-    output_dir, jobs, sample_rows, seed=SEED, pca_grid=None,
+    output_dir, jobs, sample_rows, seed=SEED, pca_grid=None, save_artifact=False,
 ):
     """Apply identical folds and model grids to original and PCA representations."""
+    if save_artifact and sample_rows is not None:
+        raise ValueError("Cannot save a PCA artifact from a sampled training run.")
+
     X_train, y_train, folds = sample_training(
         data.X_train, data.y_train, folds, sample_rows, classification=task == "classification", seed=seed,
     )
@@ -221,6 +229,11 @@ def run_pca_experiment(
     report = SearchReport(comparison, pd.DataFrame(trials), fitted)
     write_report(task_dir, report)
     save_variance_plot(task_dir, task, fitted[(model_name, "pca")], X_train)
+    if save_artifact:
+        artifact_path = PCA_ARTIFACTS[task]
+        artifact_path.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(fitted[(model_name, "pca")], artifact_path)
+        print(f"Saved fitted PCA pipeline to {artifact_path}", flush=True)
     print(f"Reports saved to {task_dir}", flush=True)
     return comparison
 
@@ -230,8 +243,8 @@ def main():
 
     args = pca_arguments("Compare original features and supervised PCA pipelines on City Hotel H2")
     comparison = pd.concat([
-        run_regression(**vars(args)),
-        run_classification_pca(**vars(args)),
+        run_regression(**vars(args), save_artifact=args.sample_rows is None),
+        run_classification_pca(**vars(args), save_artifact=args.sample_rows is None),
     ], ignore_index=True)
     comparison.to_csv(args.output_dir / "comparison.csv", index=False)
     print(comparison.to_string(index=False))

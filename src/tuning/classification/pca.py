@@ -12,7 +12,7 @@ run = run_classification_pca
 
 def main() -> None:
     args = pca_arguments(__doc__, allow_accuracy=True)
-    comparison = run(**vars(args))
+    comparison = run(**vars(args), save_artifact=args.sample_rows is None)
     columns = {
         "representation": "Representation",
         "output_features": "Features",

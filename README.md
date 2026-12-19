@@ -67,6 +67,8 @@ The experiment reuses seed 382, the task's original train/holdout split, and the
 - Logistic Regression selects the highest stratified grouped CV F1 for cancellations and also reports precision, recall, ROC-AUC, and average precision. Its grid searches `C` and `class_weight`.
 - The combined run writes `outputs/pca/comparison.csv`. Each task subdirectory includes its two-row comparison, complete grid results with per-fold scores and fit times, and the cumulative explained-variance plot. Sampled runs use `outputs/pca/smoke_<rows>/` by default.
 - Component counts and variance retained describe the selected PCA pipeline refitted on the experiment's training partition. The plot shows the full variance curve for that training encoding and marks the threshold and actual retained component count.
+- A full run also saves the best PCA-representation pipeline for each task to `artifacts/classification_pca_pipeline.joblib` and `artifacts/adr_pca_pipeline.joblib`. Each contains fitted preprocessing, PCA, and estimator steps, trained on the task's training partition. Sampled runs deliberately do not save model artifacts.
+- The backend loads and validates these PCA pipelines at startup without changing the existing prediction models. Check `GET /api/models/artifacts` to confirm both production and PCA artifacts are available.
 
 ## Candidate hyperparameter validation
 

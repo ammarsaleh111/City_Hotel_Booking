@@ -8,13 +8,14 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .schemas import Booking, ClassificationBooking, ClassificationPrediction, RegressionPrediction
 from .services.data_service import dataset_summary
-from .services.prediction_service import load_pipelines, predict
+from .services.prediction_service import load_pca_pipelines, load_pipelines, predict
 from .services.results_service import OUTPUT, PLOTS, TASKS, task_results, tuning_results, visualization
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pipelines = load_pipelines()
+    app.state.pca_pipelines = load_pca_pipelines()
     yield
 
 
@@ -40,6 +41,20 @@ async def invalid_booking(_request: Request, exc: RequestValidationError):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/models/artifacts")
+def model_artifacts(request: Request):
+    return {
+        "production": {
+            task: saved.status(task)
+            for task, saved in request.app.state.pipelines.items()
+        },
+        "pca": {
+            task: saved.status(task)
+            for task, saved in request.app.state.pca_pipelines.items()
+        },
+    }
 
 
 @app.get("/api/dataset/summary")

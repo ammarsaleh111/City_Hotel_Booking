@@ -100,7 +100,6 @@ def build_classification_preprocessor(
 
 
 def build_classification_pipeline(model, feature_view: str = "baseline") -> Pipeline:
-    """Build the CV-safe classifier with its requested deterministic feature view."""
     if feature_view not in FEATURE_VIEW_ADDITIONS:
         raise ValueError(f"Unknown classification feature view: {feature_view}")
     additional_features = FEATURE_VIEW_ADDITIONS[feature_view]
@@ -118,14 +117,12 @@ def build_classification_pipeline(model, feature_view: str = "baseline") -> Pipe
 
 
 def predictor_groups(X: pd.DataFrame) -> np.ndarray:
-    """Identical predictor profiles share a group (ADR/outcome never hashed)."""
     return pd.util.hash_pandas_object(X, index=False).to_numpy()
 
 
 def prepare_classification_data(
     raw_df: pd.DataFrame, *, random_state: int = SEED
 ) -> ClassificationData:
-    """Approximate stratified 80/20 holdout with no repeated input profiles across splits."""
     df = make_classification_table(raw_df)
     X = df[FEATURES].reset_index(drop=True)
     y = df[TARGET].reset_index(drop=True)

@@ -14,18 +14,15 @@ def build_baseline_models(seed: int = SEED) -> dict[str, BaseEstimator]:
 
         # 1. Logistic Regression
         "logistic_regression": LogisticRegression(
-            # Previous: C=1.0, class_weight=None.
             C=10.0,
             max_iter=1500,
             solver="lbfgs",
             class_weight="balanced",
             random_state=seed,
         ),
-
+ 
         # 2. Random Forest
         "random_forest": RandomForestClassifier(
-            # Previous: n_estimators=150, max_depth=None, min_samples_split=2,
-            # min_samples_leaf=2, max_features="sqrt", class_weight=None.
             n_estimators=90,
             max_depth=16,
             min_samples_split=2,
@@ -38,7 +35,6 @@ def build_baseline_models(seed: int = SEED) -> dict[str, BaseEstimator]:
 
         # 3. XGBoost
         "xgboost": XGBClassifier(
-            # Previous: n_estimators=300, max_depth=5, learning_rate=0.05.
             n_estimators=220,
             max_depth=9,
             learning_rate=0.12,
